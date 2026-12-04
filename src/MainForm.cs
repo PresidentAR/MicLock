@@ -17,6 +17,7 @@ namespace MicLock
         private static readonly Color BgInput = Color.FromArgb(22, 25, 32);
         private static readonly Color TextPrimary = Color.FromArgb(243, 244, 246);
         private static readonly Color TextSecondary = Color.FromArgb(156, 163, 175);
+        private static readonly Color TextMuted = Color.FromArgb(107, 114, 128);
         private static readonly Color AccentBlue = Color.FromArgb(37, 99, 235);
         private static readonly Color AccentBlueHover = Color.FromArgb(59, 130, 246);
         private static readonly Color AccentGreen = Color.FromArgb(34, 197, 94);
@@ -24,6 +25,7 @@ namespace MicLock
         private static readonly Color AccentRed = Color.FromArgb(239, 68, 68);
 
         private readonly MicAudioController _audio;
+        private readonly LiveMicMeter _meter;
         private readonly AppSettings _settings;
         private readonly EventWaitHandle _showSignal;
         private readonly bool _startMinimized;
@@ -65,6 +67,24 @@ namespace MicLock
         private Label _lblBoostUnavailable;
         private float[] _boostSteps = new float[0];
 
+        private Panel _pnlHardwareAgc;
+        private CheckBox _chkHardwareAgc;
+        private CheckBox _chkLockHardwareAgc;
+
+        private Label _lblSoftBoostBadge;
+        private Label _lblSoftBoostValue;
+        private Button _btnToggleApo;
+        private TrackBar _trkSoftBoost;
+        private CheckBox _chkSoftLimiter;
+        private CheckBox _chkBypassOem;
+        private LinkLabel _lnkEnhancementsWarn;
+        private bool _apoActiveOnDevice;
+
+        private VuMeterBar _vuMeter;
+        private Label _lblMeterReadout;
+        private Label _lblClipBadge;
+        private Button _btnMicTest;
+
         private CheckBox _chkLockVolume;
         private CheckBox _chkLockBoost;
         private CheckBox _chkStartup;
@@ -86,15 +106,16 @@ namespace MicLock
             _dpiScale = DetectDpiScale();
             _settings = AppSettings.Load();
             _audio = new MicAudioController();
+            _meter = new LiveMicMeter();
 
-            _fontRegular = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-            _fontTitle = new Font("Segoe UI Semibold", 15f, FontStyle.Bold);
-            _fontSection = new Font("Segoe UI Semibold", 8f, FontStyle.Bold);
-            _fontSub = new Font("Segoe UI", 8.5f, FontStyle.Regular);
-            _fontSubItalic = new Font("Segoe UI", 8.5f, FontStyle.Italic);
-            _fontCheck = new Font("Segoe UI", 9.2f, FontStyle.Regular);
-            _fontSemibold = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
-            _fontBoldControl = new Font("Segoe UI Semibold", 9.8f, FontStyle.Bold);
+            _fontRegular = new Font("Segoe UI", 9.2f, FontStyle.Regular);
+            _fontTitle = new Font("Segoe UI Semibold", 14.5f, FontStyle.Bold);
+            _fontSection = new Font("Segoe UI Semibold", 7.8f, FontStyle.Bold);
+            _fontSub = new Font("Segoe UI", 8.2f, FontStyle.Regular);
+            _fontSubItalic = new Font("Segoe UI", 8.2f, FontStyle.Italic);
+            _fontCheck = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+            _fontSemibold = new Font("Segoe UI Semibold", 9.0f, FontStyle.Bold);
+            _fontBoldControl = new Font("Segoe UI Semibold", 9.4f, FontStyle.Bold);
             _fontTrayBold = new Font("Segoe UI", 9f, FontStyle.Bold);
             _cardBorderPen = new Pen(BorderCard, 1);
 
@@ -136,7 +157,7 @@ namespace MicLock
             SuspendLayout();
 
             AutoScaleMode = AutoScaleMode.None;
-            Text = "MicLock — Recording Levels";
+            Text = "MicLock — Recording Levels & Boost";
             Icon = _iconLocked;
             BackColor = BgWindow;
             ForeColor = TextPrimary;
@@ -147,19 +168,19 @@ namespace MicLock
             StartPosition = FormStartPosition.CenterScreen;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            Padding = new Padding(S(16));
+            Padding = new Padding(S(12));
             KeyPreview = true;
 
-            int contentW = S(440);
+            int contentW = S(490);
 
             var root = new TableLayoutPanel
             {
                 ColumnCount = 1,
-                RowCount = 6,
+                RowCount = 8,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgWindow,
-                Location = new Point(S(16), S(14)),
+                Location = new Point(S(12), S(8)),
                 Margin = new Padding(0),
                 Padding = new Padding(0),
                 MinimumSize = new Size(contentW, 0),
@@ -175,7 +196,7 @@ namespace MicLock
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgWindow,
-                Margin = new Padding(0, 0, 0, S(12))
+                Margin = new Padding(0, 0, 0, S(5))
             };
             headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
             headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
@@ -187,7 +208,7 @@ namespace MicLock
                 ForeColor = TextPrimary,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 0, 0, S(2))
+                Margin = new Padding(0)
             }, 0, 0);
 
             _lblStatusBadge = new Label
@@ -198,7 +219,7 @@ namespace MicLock
                 AutoSize = true,
                 Anchor = AnchorStyles.Right,
                 TextAlign = ContentAlignment.MiddleRight,
-                Margin = new Padding(0, S(4), 0, S(2))
+                Margin = new Padding(0, S(4), 0, 0)
             };
             headerPanel.Controls.Add(_lblStatusBadge, 1, 0);
 
@@ -210,14 +231,14 @@ namespace MicLock
                 AutoSize = false,
                 AutoEllipsis = true,
                 Dock = DockStyle.Fill,
-                Height = S(20),
-                Margin = new Padding(0, S(2), 0, 0)
+                Height = S(18),
+                Margin = new Padding(0, S(1), 0, 0)
             };
             headerPanel.Controls.Add(_lblBlockedCount, 0, 1);
             headerPanel.SetColumnSpan(_lblBlockedCount, 2);
             root.Controls.Add(headerPanel, 0, 0);
 
-            var deviceCard = CreateCardTable(contentW, 2, S(12));
+            var deviceCard = CreateCardTable(contentW, 2, S(6));
             deviceCard.Controls.Add(CreateSectionTitle("RECORDING DEVICE"), 0, 0);
 
             var devRow = new TableLayoutPanel
@@ -228,7 +249,7 @@ namespace MicLock
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgCard,
-                Margin = new Padding(0, S(6), 0, 0)
+                Margin = new Padding(0, S(4), 0, 0)
             };
             devRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             devRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -245,7 +266,7 @@ namespace MicLock
             _cmbDevices.SelectedIndexChanged += OnDeviceSelectionChanged;
             devRow.Controls.Add(_cmbDevices, 0, 0);
 
-            _btnRefreshDevices = CreateSecondaryButton("Refresh", S(74), S(28), _fontSub);
+            _btnRefreshDevices = CreateSecondaryButton("Refresh", S(74), S(26), _fontSub);
             _btnRefreshDevices.Margin = new Padding(0);
             _btnRefreshDevices.Click += delegate { LoadDevicesAndAttach(false); };
             devRow.Controls.Add(_btnRefreshDevices, 1, 0);
@@ -253,8 +274,8 @@ namespace MicLock
             deviceCard.Controls.Add(devRow, 0, 1);
             root.Controls.Add(deviceCard, 0, 1);
 
-            var levelsCard = CreateCardTable(contentW, 6, S(12));
-            levelsCard.Controls.Add(CreateSectionTitle("RECORDING LEVELS"), 0, 0);
+            var levelsCard = CreateCardTable(contentW, 7, S(6));
+            levelsCard.Controls.Add(CreateSectionTitle("HARDWARE RECORDING LEVELS"), 0, 0);
 
             var micHeader = new TableLayoutPanel
             {
@@ -264,7 +285,7 @@ namespace MicLock
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgCard,
-                Margin = new Padding(0, S(8), 0, S(4))
+                Margin = new Padding(0, S(5), 0, S(2))
             };
             micHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             micHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -278,7 +299,7 @@ namespace MicLock
                 ForeColor = TextPrimary,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, S(4), 0, 0)
+                Margin = new Padding(0, S(3), 0, 0)
             }, 0, 0);
 
             _numMic = new NumericUpDown
@@ -291,7 +312,7 @@ namespace MicLock
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = _fontSemibold,
                 TextAlign = HorizontalAlignment.Center,
-                Width = S(64),
+                Width = S(60),
                 Anchor = AnchorStyles.Right,
                 Margin = new Padding(0, S(1), S(4), 0)
             };
@@ -304,10 +325,10 @@ namespace MicLock
                 ForeColor = TextSecondary,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, S(5), S(10), 0)
+                Margin = new Padding(0, S(4), S(8), 0)
             }, 2, 0);
 
-            _btnMute = CreateSecondaryButton("Mute", S(68), S(28), _fontSub);
+            _btnMute = CreateSecondaryButton("Mute", S(66), S(26), _fontSub);
             _btnMute.Margin = new Padding(0);
             _btnMute.Click += OnMuteToggleClick;
             micHeader.Controls.Add(_btnMute, 3, 0);
@@ -324,8 +345,8 @@ namespace MicLock
                 LargeChange = 10,
                 BackColor = BgCard,
                 Dock = DockStyle.Fill,
-                Height = S(34),
-                Margin = new Padding(0, 0, 0, S(10))
+                Height = S(24),
+                Margin = new Padding(0, 0, 0, S(4))
             };
             _trkMic.Scroll += OnMicSliderScrolled;
             levelsCard.Controls.Add(_trkMic, 0, 2);
@@ -338,14 +359,14 @@ namespace MicLock
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgCard,
-                Margin = new Padding(0, S(4), 0, S(4))
+                Margin = new Padding(0, S(2), 0, S(2))
             };
             boostHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65f));
             boostHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35f));
 
             boostHeader.Controls.Add(new Label
             {
-                Text = "Microphone Boost",
+                Text = "Hardware Boost",
                 Font = _fontBoldControl,
                 ForeColor = TextPrimary,
                 AutoSize = true,
@@ -376,7 +397,7 @@ namespace MicLock
                 LargeChange = 1,
                 BackColor = BgCard,
                 Dock = DockStyle.Fill,
-                Height = S(34),
+                Height = S(24),
                 Margin = new Padding(0)
             };
             _trkBoost.Scroll += OnBoostSliderScrolled;
@@ -387,7 +408,7 @@ namespace MicLock
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 BackColor = BgCard,
-                Margin = new Padding(0, S(2), 0, 0)
+                Margin = new Padding(0, S(1), 0, 0)
             };
 
             _lblBoostStepsHint = new Label
@@ -402,7 +423,7 @@ namespace MicLock
 
             _lblBoostUnavailable = new Label
             {
-                Text = "Not exposed by this microphone's driver",
+                Text = "Not exposed by driver — use Universal Software Boost below.",
                 Font = _fontSubItalic,
                 ForeColor = TextSecondary,
                 AutoSize = true,
@@ -411,26 +432,252 @@ namespace MicLock
             };
             boostFooter.Controls.Add(_lblBoostUnavailable);
             levelsCard.Controls.Add(boostFooter, 0, 5);
+
+            _pnlHardwareAgc = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0, S(4), 0, 0),
+                Visible = false
+            };
+            ((TableLayoutPanel)_pnlHardwareAgc).ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
+            ((TableLayoutPanel)_pnlHardwareAgc).ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+
+            _chkHardwareAgc = CreateStyledCheckBox("Hardware AGC Enabled", false);
+            _chkHardwareAgc.CheckedChanged += OnHardwareAgcChanged;
+            _pnlHardwareAgc.Controls.Add(_chkHardwareAgc);
+
+            _chkLockHardwareAgc = CreateStyledCheckBox("Lock Hardware AGC", _settings.LockHardwareAgc);
+            _chkLockHardwareAgc.CheckedChanged += OnOptionCheckboxChanged;
+            _pnlHardwareAgc.Controls.Add(_chkLockHardwareAgc);
+            levelsCard.Controls.Add(_pnlHardwareAgc, 0, 6);
+
             root.Controls.Add(levelsCard, 0, 2);
 
-            var lockCard = CreateCardTable(contentW, 4, S(12));
+            var softCard = CreateCardTable(contentW, 5, S(6));
+            var softTop = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0)
+            };
+            softTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
+            softTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+            softTop.Controls.Add(CreateSectionTitle("UNIVERSAL SOFTWARE BOOST (APO)"), 0, 0);
+
+            _lblSoftBoostBadge = new Label
+            {
+                Text = "○ Inactive",
+                Font = _fontSub,
+                ForeColor = TextSecondary,
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(0)
+            };
+            softTop.Controls.Add(_lblSoftBoostBadge, 1, 0);
+            softCard.Controls.Add(softTop, 0, 0);
+
+            var softRow = new TableLayoutPanel
+            {
+                ColumnCount = 3,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0, S(5), 0, S(2))
+            };
+            softRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            softRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            softRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            softRow.Controls.Add(new Label
+            {
+                Text = "Software Gain (All Mics)",
+                Font = _fontBoldControl,
+                ForeColor = TextPrimary,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, S(4), 0, 0)
+            }, 0, 0);
+
+            _lblSoftBoostValue = new Label
+            {
+                Text = "+0.0 dB",
+                Font = _fontBoldControl,
+                ForeColor = AccentGreen,
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(0, S(4), S(10), 0)
+            };
+            softRow.Controls.Add(_lblSoftBoostValue, 1, 0);
+
+            _btnToggleApo = CreateSecondaryButton("Enable (Admin)", S(112), S(26), _fontSub);
+            _btnToggleApo.Margin = new Padding(0);
+            _btnToggleApo.Click += OnToggleApoClick;
+            softRow.Controls.Add(_btnToggleApo, 2, 0);
+            softCard.Controls.Add(softRow, 0, 1);
+
+            _trkSoftBoost = new TrackBar
+            {
+                AutoSize = false,
+                Minimum = 0,
+                Maximum = 30,
+                TickFrequency = 5,
+                SmallChange = 1,
+                LargeChange = 5,
+                BackColor = BgCard,
+                Dock = DockStyle.Fill,
+                Height = S(24),
+                Margin = new Padding(0)
+            };
+            _trkSoftBoost.Scroll += OnSoftBoostSliderScrolled;
+            softCard.Controls.Add(_trkSoftBoost, 0, 2);
+
+            var softOpts = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0, S(2), 0, 0)
+            };
+            softOpts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
+            softOpts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
+
+            _chkSoftLimiter = CreateStyledCheckBox("Soft Limiter (anti-clip)", _settings.SoftLimiterEnabled);
+            _chkSoftLimiter.CheckedChanged += OnSoftLimiterChanged;
+            softOpts.Controls.Add(_chkSoftLimiter, 0, 0);
+
+            _chkBypassOem = CreateStyledCheckBox("Bypass OEM Effects (ZBook/B&&O)", false);
+            _chkBypassOem.CheckedChanged += OnBypassOemChanged;
+            softOpts.Controls.Add(_chkBypassOem, 1, 0);
+            softCard.Controls.Add(softOpts, 0, 3);
+
+            _lnkEnhancementsWarn = new LinkLabel
+            {
+                Text = "⚠ Windows Audio Enhancements are OFF — click to open Sound Settings and enable.",
+                Font = _fontSub,
+                LinkColor = AccentAmber,
+                ActiveLinkColor = Color.White,
+                AutoSize = true,
+                Visible = false,
+                Margin = new Padding(0, S(4), 0, 0)
+            };
+            _lnkEnhancementsWarn.LinkClicked += delegate { OpenWindowsRecordingPanel(); };
+            softCard.Controls.Add(_lnkEnhancementsWarn, 0, 4);
+            root.Controls.Add(softCard, 0, 3);
+
+            var meterCard = CreateCardTable(contentW, 2, S(6));
+            var meterTop = new TableLayoutPanel
+            {
+                ColumnCount = 3,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0, 0, 0, S(5))
+            };
+            meterTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+            meterTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+            meterTop.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            meterTop.Controls.Add(CreateSectionTitle("LIVE MIC TEST (POST-BOOST)"), 0, 0);
+
+            _lblMeterReadout = new Label
+            {
+                Text = "Idle  •  Peak: -- dB",
+                Font = _fontSub,
+                ForeColor = TextSecondary,
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(0, 0, S(6), 0)
+            };
+            meterTop.Controls.Add(_lblMeterReadout, 1, 0);
+
+            _lblClipBadge = new Label
+            {
+                Text = "CLIP",
+                Font = _fontSection,
+                BackColor = AccentRed,
+                ForeColor = Color.White,
+                AutoSize = true,
+                Padding = new Padding(S(4), S(1), S(4), S(1)),
+                Visible = false,
+                Margin = new Padding(0)
+            };
+            meterTop.Controls.Add(_lblClipBadge, 2, 0);
+            meterCard.Controls.Add(meterTop, 0, 0);
+
+            var meterRow = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0)
+            };
+            meterRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            meterRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            _vuMeter = new VuMeterBar
+            {
+                Dock = DockStyle.Fill,
+                Height = S(26),
+                Margin = new Padding(0, 0, S(8), 0)
+            };
+            meterRow.Controls.Add(_vuMeter, 0, 0);
+
+            _btnMicTest = CreateSecondaryButton("Start Test", S(88), S(26), _fontSub);
+            _btnMicTest.Margin = new Padding(0);
+            _btnMicTest.Click += OnMicTestToggleClick;
+            meterRow.Controls.Add(_btnMicTest, 1, 0);
+            meterCard.Controls.Add(meterRow, 0, 1);
+            root.Controls.Add(meterCard, 0, 4);
+
+            var lockCard = CreateCardTable(contentW, 3, S(6));
             lockCard.Controls.Add(CreateSectionTitle("BACKGROUND LOCK"), 0, 0);
 
-            _chkLockVolume = CreateStyledCheckBox("Lock Microphone volume in background (blocks auto-drop)", _settings.LockVolumeEnabled);
-            _chkLockVolume.Margin = new Padding(0, S(8), 0, S(4));
-            _chkLockVolume.CheckedChanged += OnOptionCheckboxChanged;
-            lockCard.Controls.Add(_chkLockVolume, 0, 1);
+            var lockRow1 = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BgCard,
+                Margin = new Padding(0, S(4), 0, S(2))
+            };
+            lockRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
+            lockRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
 
-            _chkLockBoost = CreateStyledCheckBox("Also lock Microphone Boost (dB) in background", _settings.LockBoostEnabled);
-            _chkLockBoost.Margin = new Padding(0, S(2), 0, S(4));
+            _chkLockVolume = CreateStyledCheckBox("Lock Mic volume (anti-AGC)", _settings.LockVolumeEnabled);
+            _chkLockVolume.CheckedChanged += OnOptionCheckboxChanged;
+            lockRow1.Controls.Add(_chkLockVolume, 0, 0);
+
+            _chkLockBoost = CreateStyledCheckBox("Lock Hardware Boost (dB)", _settings.LockBoostEnabled);
             _chkLockBoost.CheckedChanged += OnOptionCheckboxChanged;
-            lockCard.Controls.Add(_chkLockBoost, 0, 2);
+            lockRow1.Controls.Add(_chkLockBoost, 1, 0);
+            lockCard.Controls.Add(lockRow1, 0, 1);
 
             _chkStartup = CreateStyledCheckBox("Start automatically in background with Windows", _settings.StartWithWindows);
             _chkStartup.Margin = new Padding(0, S(2), 0, 0);
             _chkStartup.CheckedChanged += OnOptionCheckboxChanged;
-            lockCard.Controls.Add(_chkStartup, 0, 3);
-            root.Controls.Add(lockCard, 0, 3);
+            lockCard.Controls.Add(_chkStartup, 0, 2);
+            root.Controls.Add(lockCard, 0, 5);
 
             _lblFeedback = new Label
             {
@@ -439,28 +686,28 @@ namespace MicLock
                 ForeColor = TextSecondary,
                 AutoSize = true,
                 MaximumSize = new Size(contentW, 0),
-                Margin = new Padding(0, 0, 0, S(12))
+                Margin = new Padding(0, 0, 0, S(6))
             };
-            root.Controls.Add(_lblFeedback, 0, 4);
+            root.Controls.Add(_lblFeedback, 0, 6);
 
-            var btnRow = new TableLayoutPanel
+            var footerPanel = new TableLayoutPanel
             {
                 ColumnCount = 2,
-                RowCount = 1,
+                RowCount = 2,
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgWindow,
                 Margin = new Padding(0)
             };
-            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            footerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            footerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-            _btnSoundPanel = CreateSecondaryButton("Windows Sound...", S(156), S(38), _fontRegular);
+            _btnSoundPanel = CreateSecondaryButton("Windows Sound...", S(150), S(34), _fontRegular);
             _btnSoundPanel.Anchor = AnchorStyles.Left;
             _btnSoundPanel.Margin = new Padding(0);
             _btnSoundPanel.Click += delegate { OpenWindowsRecordingPanel(); };
-            btnRow.Controls.Add(_btnSoundPanel, 0, 0);
+            footerPanel.Controls.Add(_btnSoundPanel, 0, 0);
 
             _btnSave = new Button
             {
@@ -469,7 +716,7 @@ namespace MicLock
                 BackColor = AccentBlue,
                 ForeColor = Color.White,
                 Font = _fontBoldControl,
-                Size = new Size(S(156), S(38)),
+                Size = new Size(S(150), S(34)),
                 Anchor = AnchorStyles.Right,
                 Margin = new Padding(0),
                 Cursor = Cursors.Hand
@@ -477,21 +724,20 @@ namespace MicLock
             _btnSave.FlatAppearance.BorderSize = 0;
             _btnSave.FlatAppearance.MouseOverBackColor = AccentBlueHover;
             _btnSave.Click += OnSaveClick;
-            btnRow.Controls.Add(_btnSave, 1, 0);
+            footerPanel.Controls.Add(_btnSave, 1, 0);
 
             var lblVersion = new Label
             {
-                Text = "MicLock v1.0.0 • by President_AR",
+                Text = "MicLock v1.1.0 • by President_AR",
                 Font = _fontSub,
-                ForeColor = Color.FromArgb(107, 114, 128),
+                ForeColor = TextMuted,
                 AutoSize = true,
                 Anchor = AnchorStyles.Right,
-                Margin = new Padding(0, S(8), 0, 0)
+                Margin = new Padding(0, S(6), 0, 0)
             };
+            footerPanel.Controls.Add(lblVersion, 1, 1);
 
-            root.RowCount = 7;
-            root.Controls.Add(btnRow, 0, 5);
-            root.Controls.Add(lblVersion, 0, 6);
+            root.Controls.Add(footerPanel, 0, 7);
             Controls.Add(root);
             AcceptButton = _btnSave;
             Shown += delegate { _btnSave.Focus(); };
@@ -508,7 +754,7 @@ namespace MicLock
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = BgCard,
-                Padding = new Padding(S(14), S(12), S(14), S(12)),
+                Padding = new Padding(S(11), S(6), S(11), S(6)),
                 Margin = new Padding(0, 0, 0, bottomMargin),
                 MinimumSize = new Size(width, 0),
                 MaximumSize = new Size(width, 0)
@@ -722,6 +968,33 @@ namespace MicLock
                 });
             };
 
+            _audio.ExternalAgcChanged += delegate(bool enabled, bool isFromSelf)
+            {
+                if (_exiting) return;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    if (_exiting) return;
+                    if (!isFromSelf && _settings.LockHardwareAgc && !_hasUnsavedSliderEdit)
+                    {
+                        if (enabled != _settings.TargetHardwareAgcEnabled)
+                        {
+                            _audio.SetHardwareAgcEnabled(_settings.TargetHardwareAgcEnabled);
+                            SafeUiInvoke(RegisterBlockedExternalChange);
+                            return;
+                        }
+                    }
+
+                    if (!Visible || _hasUnsavedSliderEdit) return;
+                    SafeUiInvoke(delegate
+                    {
+                        if (_exiting || _hasUnsavedSliderEdit) return;
+                        _updatingUi = true;
+                        _chkHardwareAgc.Checked = enabled;
+                        _updatingUi = false;
+                    });
+                });
+            };
+
             _audio.DefaultDeviceChanged += delegate
             {
                 if (_exiting) return;
@@ -730,9 +1003,22 @@ namespace MicLock
                     if (_exiting) return;
                     if (string.IsNullOrWhiteSpace(_settings.DeviceId))
                     {
+                        StopMicTest();
                         LoadDevicesAndAttach(false);
                         EnforceLockedLevels(false);
                     }
+                });
+            };
+
+            _meter.SampleAvailable += delegate(LiveMicMeter.MicLevelSample sample)
+            {
+                if (_exiting || !Visible) return;
+                SafeUiInvoke(delegate
+                {
+                    if (_exiting || !_meter.IsRunning) return;
+                    _vuMeter.SetSample(sample.LevelDb, sample.PeakHoldDb, sample.IsClipping);
+                    _lblMeterReadout.Text = "Level: " + sample.LevelDb.ToString("0.0") + " dB  •  Peak: " + sample.PeakHoldDb.ToString("0.0") + " dB";
+                    _lblClipBadge.Visible = sample.IsClipping;
                 });
             };
         }
@@ -769,6 +1055,7 @@ namespace MicLock
                 }
 
                 SyncAllLevelControlsFromAudio();
+                SyncSoftwareBoostUi();
                 UpdateStatusIndicators();
             }
             finally
@@ -780,8 +1067,12 @@ namespace MicLock
         private void ApplyInitialLock()
         {
             EnforceLockedLevels(false);
+            if (_apoActiveOnDevice)
+                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+
             _updatingUi = true;
             SyncAllLevelControlsFromAudio();
+            SyncSoftwareBoostUi();
             _updatingUi = false;
             UpdateStatusIndicators();
         }
@@ -793,6 +1084,48 @@ namespace MicLock
             _numMic.Value = vol;
             UpdateMuteButton(_audio.GetMute());
             SyncBoostControlsFromAudio();
+
+            bool hasAgc = _audio.HardwareAgcAvailable;
+            _pnlHardwareAgc.Visible = hasAgc;
+            if (hasAgc)
+            {
+                _chkHardwareAgc.Checked = _audio.GetHardwareAgcEnabled();
+                _chkLockHardwareAgc.Checked = _settings.LockHardwareAgc;
+            }
+        }
+
+        private void SyncSoftwareBoostUi()
+        {
+            var status = ApoManager.GetStatus(_audio.ActiveDeviceId);
+            _apoActiveOnDevice = status.IsEnabled;
+
+            int dbVal = Math.Max(0, Math.Min(30, (int)Math.Round(status.IsEnabled ? status.LiveGainDb : _settings.SoftwareBoostDb)));
+            _trkSoftBoost.Value = dbVal;
+            _trkSoftBoost.Enabled = status.IsEnabled;
+            _chkSoftLimiter.Checked = status.IsEnabled ? status.SoftLimiterEnabled : _settings.SoftLimiterEnabled;
+            _chkBypassOem.Checked = status.IsBypassOemMode;
+            _chkBypassOem.ForeColor = status.IsEnabled ? TextSecondary : TextPrimary;
+
+            _lblSoftBoostValue.Text = FormatDb(dbVal);
+            _lblSoftBoostValue.ForeColor = status.IsEnabled ? AccentGreen : TextSecondary;
+
+            if (status.IsEnabled)
+            {
+                _lblSoftBoostBadge.Text = status.IsBypassOemMode
+                    ? "● Active (OEM Bypassed)"
+                    : "● Active (" + FormatDb(dbVal) + ")";
+                _lblSoftBoostBadge.ForeColor = AccentGreen;
+                _btnToggleApo.Text = "Disable";
+            }
+            else
+            {
+                _lblSoftBoostBadge.Text = "○ Not enabled on this mic";
+                _lblSoftBoostBadge.ForeColor = TextSecondary;
+                _btnToggleApo.Text = "Enable (Admin)";
+            }
+
+            bool enhDisabled = status.EnhancementsDisabled || !_audio.AreAudioEnhancementsEnabled();
+            _lnkEnhancementsWarn.Visible = status.IsEnabled && enhDisabled;
         }
 
         private void SyncBoostControlsFromAudio()
@@ -876,9 +1209,11 @@ namespace MicLock
             if (_updatingUi) return;
             var item = _cmbDevices.SelectedItem as DeviceComboItem;
             if (item == null) return;
+            StopMicTest();
             _audio.AttachDevice(item.DeviceId);
             _updatingUi = true;
             SyncAllLevelControlsFromAudio();
+            SyncSoftwareBoostUi();
             _updatingUi = false;
             MarkUnsaved();
         }
@@ -914,6 +1249,133 @@ namespace MicLock
             MarkUnsaved();
         }
 
+        private void OnHardwareAgcChanged(object sender, EventArgs e)
+        {
+            if (_updatingUi || !_audio.HardwareAgcAvailable) return;
+            _audio.SetHardwareAgcEnabled(_chkHardwareAgc.Checked);
+            MarkUnsaved();
+        }
+
+        private void OnSoftBoostSliderScrolled(object sender, EventArgs e)
+        {
+            if (_updatingUi || !_apoActiveOnDevice) return;
+            float db = _trkSoftBoost.Value;
+            _lblSoftBoostValue.Text = FormatDb(db);
+            ApoManager.WriteLiveState(_audio.ActiveDeviceId, db, _chkSoftLimiter.Checked);
+            MarkUnsaved();
+        }
+
+        private void OnSoftLimiterChanged(object sender, EventArgs e)
+        {
+            if (_updatingUi) return;
+            if (_apoActiveOnDevice)
+                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _trkSoftBoost.Value, _chkSoftLimiter.Checked);
+            MarkUnsaved();
+        }
+
+        private void OnBypassOemChanged(object sender, EventArgs e)
+        {
+            if (_updatingUi || !_apoActiveOnDevice) return;
+            _updatingUi = true;
+            _chkBypassOem.Checked = !_chkBypassOem.Checked;
+            _updatingUi = false;
+            _lblFeedback.Text = "Disable and re-enable Software Boost to switch Bypass OEM Effects mode.";
+            _lblFeedback.ForeColor = AccentAmber;
+        }
+
+        private void OnToggleApoClick(object sender, EventArgs e)
+        {
+            string devId = _audio.ActiveDeviceId;
+            if (string.IsNullOrWhiteSpace(devId))
+            {
+                _lblFeedback.Text = "No active microphone selected.";
+                _lblFeedback.ForeColor = AccentRed;
+                return;
+            }
+
+            bool wasTesting = _meter.IsRunning;
+            StopMicTest();
+
+            _btnToggleApo.Enabled = false;
+            _lblFeedback.Text = _apoActiveOnDevice
+                ? "Disabling Software Boost APO and restarting Windows Audio..."
+                : "Enabling Software Boost APO (requires Admin approval) and verifying load...";
+            _lblFeedback.ForeColor = AccentAmber;
+            Application.DoEvents();
+
+            string err;
+            int exitCode;
+            if (_apoActiveOnDevice)
+            {
+                exitCode = ApoManager.RunElevatedAction("--apo-disable \"" + devId + "\"", out err);
+            }
+            else
+            {
+                string args = "--apo-enable \"" + devId + "\"" + (_chkBypassOem.Checked ? " --bypass-oem" : "");
+                exitCode = ApoManager.RunElevatedAction(args, out err);
+            }
+
+            _btnToggleApo.Enabled = true;
+
+            // Audiosrv restart invalidates previous Core Audio COM proxies; re-attach cleanly.
+            LoadDevicesAndAttach(false);
+
+            if (exitCode == 0)
+            {
+                if (_apoActiveOnDevice)
+                {
+                    ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+                    _updatingUi = true;
+                    SyncSoftwareBoostUi();
+                    _updatingUi = false;
+                }
+                _lblFeedback.Text = _apoActiveOnDevice
+                    ? "Software Boost APO enabled & verified! Slide Software Gain and test live below."
+                    : "Software Boost APO cleanly disabled and original audio settings restored.";
+                _lblFeedback.ForeColor = AccentGreen;
+            }
+            else
+            {
+                _lblFeedback.Text = string.IsNullOrWhiteSpace(err) ? "Operation failed (exit code " + exitCode + ")." : err;
+                _lblFeedback.ForeColor = AccentRed;
+            }
+
+            if (wasTesting) StartMicTest();
+        }
+
+        private void OnMicTestToggleClick(object sender, EventArgs e)
+        {
+            if (_meter.IsRunning) StopMicTest();
+            else StartMicTest();
+        }
+
+        private void StartMicTest()
+        {
+            if (_meter.Start(_audio.ActiveDeviceId))
+            {
+                _btnMicTest.Text = "Stop Test";
+                _btnMicTest.BackColor = AccentBlue;
+                _btnMicTest.ForeColor = Color.White;
+                _lblMeterReadout.Text = "Listening...";
+            }
+            else
+            {
+                _lblFeedback.Text = "Could not open live microphone stream for testing.";
+                _lblFeedback.ForeColor = AccentRed;
+            }
+        }
+
+        private void StopMicTest()
+        {
+            _meter.Stop();
+            _btnMicTest.Text = "Start Test";
+            _btnMicTest.BackColor = BgInput;
+            _btnMicTest.ForeColor = TextPrimary;
+            _vuMeter.Reset();
+            _lblMeterReadout.Text = "Idle  •  Peak: -- dB";
+            _lblClipBadge.Visible = false;
+        }
+
         private void OnMuteToggleClick(object sender, EventArgs e)
         {
             bool next = !_audio.GetMute();
@@ -942,6 +1404,10 @@ namespace MicLock
             _settings.LockVolumeEnabled = _chkLockVolume.Checked;
             _settings.LockBoostEnabled = _chkLockBoost.Checked;
             _settings.StartWithWindows = _chkStartup.Checked;
+            _settings.SoftwareBoostDb = _trkSoftBoost.Value;
+            _settings.SoftLimiterEnabled = _chkSoftLimiter.Checked;
+            _settings.LockHardwareAgc = _chkLockHardwareAgc.Checked;
+            _settings.TargetHardwareAgcEnabled = _chkHardwareAgc.Checked;
 
             if (_boostSteps.Length > 0)
             {
@@ -957,12 +1423,25 @@ namespace MicLock
             _audio.SetVolumePercent(_settings.TargetVolumePercent);
             if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
                 _audio.SetBoostDb(_settings.TargetBoostDb);
+            if (_audio.HardwareAgcAvailable)
+                _audio.SetHardwareAgcEnabled(_settings.TargetHardwareAgcEnabled);
+            if (_apoActiveOnDevice)
+                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
 
+            _updatingUi = true;
+            SyncSoftwareBoostUi();
+            _updatingUi = false;
             UpdateStatusIndicators();
-            string boostSummary = _settings.HasTargetBoostDb ? (" / Boost " + FormatDb(_settings.TargetBoostDb)) : string.Empty;
+
+            string summary = _settings.TargetVolumePercent + "%";
+            if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
+                summary += " / HW " + FormatDb(_settings.TargetBoostDb);
+            if (_apoActiveOnDevice && _settings.SoftwareBoostDb > 0.01f)
+                summary += " / SW " + FormatDb(_settings.SoftwareBoostDb);
+
             _lblFeedback.Text = _settings.LockVolumeEnabled
-                ? "Saved! Locked at " + _settings.TargetVolumePercent + "%" + boostSummary + "."
-                : "Saved at " + _settings.TargetVolumePercent + "%" + boostSummary + " (background lock paused).";
+                ? "Saved! Locked at " + summary + "."
+                : "Saved at " + summary + " (background lock paused).";
             _lblFeedback.ForeColor = AccentGreen;
         }
 
@@ -1002,7 +1481,9 @@ namespace MicLock
                 _settings.TargetVolumePercent,
                 _settings.LockBoostEnabled,
                 _settings.HasTargetBoostDb,
-                _settings.TargetBoostDb);
+                _settings.TargetBoostDb,
+                _settings.LockHardwareAgc,
+                _settings.TargetHardwareAgcEnabled);
 
             if (corrected && countOnCurrentThread)
                 RegisterBlockedExternalChange();
@@ -1046,8 +1527,10 @@ namespace MicLock
             string trayText = locked
                 ? "MicLock — Locked at " + _settings.TargetVolumePercent + "%"
                 : "MicLock — Paused";
-            if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
-                trayText += " (" + FormatDb(_settings.TargetBoostDb) + ")";
+            if (_apoActiveOnDevice && _settings.SoftwareBoostDb > 0.01f)
+                trayText += " (SW " + FormatDbShort(_settings.SoftwareBoostDb) + ")";
+            else if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
+                trayText += " (" + FormatDbShort(_settings.TargetBoostDb) + ")";
             // WinForms NotifyIcon.Text throws ArgumentOutOfRangeException above 63 characters.
             if (trayText.Length > 63) trayText = trayText.Substring(0, 63);
             if (!string.Equals(_lastTrayText, trayText, StringComparison.Ordinal))
@@ -1069,6 +1552,7 @@ namespace MicLock
             {
                 _updatingUi = true;
                 SyncAllLevelControlsFromAudio();
+                SyncSoftwareBoostUi();
                 _updatingUi = false;
             }
         }
@@ -1078,12 +1562,16 @@ namespace MicLock
             if (!_exiting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
+                StopMicTest();
                 if (_hasUnsavedSliderEdit)
                 {
                     _hasUnsavedSliderEdit = false;
                     EnforceLockedLevels(false);
+                    if (_apoActiveOnDevice)
+                        ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
                     _updatingUi = true;
                     SyncAllLevelControlsFromAudio();
+                    SyncSoftwareBoostUi();
                     _updatingUi = false;
                     _lblFeedback.Text = "Unsaved changes discarded — locked level restored.";
                     _lblFeedback.ForeColor = TextSecondary;
@@ -1094,6 +1582,7 @@ namespace MicLock
             }
 
             _exiting = true;
+            StopMicTest();
             if (_watchdogTimer != null) _watchdogTimer.Dispose();
             if (_trayIcon != null)
             {
@@ -1101,6 +1590,7 @@ namespace MicLock
                 _trayIcon.Dispose();
             }
             if (_trayMenu != null) _trayMenu.Dispose();
+            if (_meter != null) _meter.Dispose();
             if (_audio != null) _audio.Dispose();
             if (_showSignal != null)
             {
@@ -1273,6 +1763,108 @@ namespace MicLock
             public override string ToString()
             {
                 return DisplayName;
+            }
+        }
+
+        private sealed class VuMeterBar : Control
+        {
+            private float _levelDb = -60f;
+            private float _peakDb = -60f;
+            private bool _clipping;
+
+            public VuMeterBar()
+            {
+                DoubleBuffered = true;
+                BackColor = BgInput;
+            }
+
+            public void SetSample(float levelDb, float peakDb, bool clipping)
+            {
+                _levelDb = levelDb;
+                _peakDb = peakDb;
+                _clipping = clipping;
+                Invalidate();
+            }
+
+            public void Reset()
+            {
+                _levelDb = -60f;
+                _peakDb = -60f;
+                _clipping = false;
+                Invalidate();
+            }
+
+            private static float DbToNorm(float db)
+            {
+                float n = (db + 60f) / 60f;
+                if (n < 0f) return 0f;
+                if (n > 1f) return 1f;
+                return n;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+
+                using (var bg = new SolidBrush(BgInput))
+                    g.FillRectangle(bg, rect);
+
+                int innerW = Math.Max(0, Width - 4);
+                int innerH = Math.Max(0, Height - 4);
+                int fillW = (int)Math.Round(innerW * DbToNorm(_levelDb));
+
+                if (fillW > 0 && innerH > 0)
+                {
+                    int greenMax = (int)Math.Round(innerW * 0.80f); // -12 dB
+                    int amberMax = (int)Math.Round(innerW * 0.95f); // -3 dB
+
+                    int w1 = Math.Min(fillW, greenMax);
+                    if (w1 > 0)
+                    {
+                        using (var b = new SolidBrush(AccentGreen))
+                            g.FillRectangle(b, 2, 2, w1, innerH);
+                    }
+                    if (fillW > greenMax)
+                    {
+                        int w2 = Math.Min(fillW, amberMax) - greenMax;
+                        if (w2 > 0)
+                        {
+                            using (var b = new SolidBrush(AccentAmber))
+                                g.FillRectangle(b, 2 + greenMax, 2, w2, innerH);
+                        }
+                    }
+                    if (fillW > amberMax)
+                    {
+                        int w3 = fillW - amberMax;
+                        if (w3 > 0)
+                        {
+                            using (var b = new SolidBrush(AccentRed))
+                                g.FillRectangle(b, 2 + amberMax, 2, w3, innerH);
+                        }
+                    }
+                }
+
+                // Subtle scale ticks at -30 dB, -12 dB, -3 dB
+                using (var tickPen = new Pen(Color.FromArgb(65, 255, 255, 255), 1))
+                {
+                    foreach (float t in new[] { 0.50f, 0.80f, 0.95f })
+                    {
+                        int tx = 2 + (int)Math.Round(innerW * t);
+                        g.DrawLine(tickPen, tx, 2, tx, Height - 3);
+                    }
+                }
+
+                if (_peakDb > -59.5f)
+                {
+                    int px = 2 + (int)Math.Round(innerW * DbToNorm(_peakDb));
+                    using (var peakPen = new Pen(_clipping ? AccentRed : Color.White, 2))
+                        g.DrawLine(peakPen, px, 2, px, Height - 3);
+                }
+
+                using (var border = new Pen(_clipping ? AccentRed : BorderCard, 1))
+                    g.DrawRectangle(border, rect);
             }
         }
     }

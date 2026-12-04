@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 [assembly: AssemblyTitle("MicLock Setup")]
-[assembly: AssemblyDescription("Installer for MicLock — Windows Microphone Level & Boost Locker")]
+[assembly: AssemblyDescription("Installer for MicLock — Windows Microphone Level & Software Boost Locker")]
 [assembly: AssemblyConfiguration("Release")]
 [assembly: AssemblyCompany("President_AR")]
 [assembly: AssemblyProduct("MicLock")]
@@ -11,6 +11,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCulture("")]
 
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]

@@ -15,7 +15,7 @@ namespace MicLockSetup
     internal static class Program
     {
         public const string AppName = "MicLock";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         public const string Publisher = "President_AR";
         public const string ResourceName = "MicLock.exe";
         public const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\MicLock";
@@ -237,6 +237,7 @@ namespace MicLockSetup
             if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
             {
                 string appExe = Path.Combine(installDir, "MicLock.exe");
+                CleanupApoIfInstalled(appExe);
                 DeleteFileQuietly(appExe);
 
                 string selfPath = Path.GetFullPath(Application.ExecutablePath);
@@ -324,6 +325,33 @@ namespace MicLockSetup
                 key.SetValue("EstimatedSize", sizeKb, RegistryValueKind.DWord);
                 key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
             }
+        }
+
+        private static void CleanupApoIfInstalled(string appExePath)
+        {
+            if (string.IsNullOrWhiteSpace(appExePath) || !File.Exists(appExePath)) return;
+            bool hasApo = false;
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\MicLock\Backups", false))
+                    hasApo = (key != null && key.GetSubKeyNames().Length > 0);
+            }
+            catch { }
+
+            if (!hasApo) return;
+            try
+            {
+                var p = Process.Start(new ProcessStartInfo
+                {
+                    FileName = appExePath,
+                    Arguments = "--apo-cleanup",
+                    Verb = "runas",
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+                if (p != null) p.WaitForExit(15000);
+            }
+            catch { }
         }
 
         private static void DeleteFileQuietly(string path)

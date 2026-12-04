@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir = Join-Path $Root "build"
 $DistDir = Join-Path $Root "dist"
+$ApoDll = Join-Path $BuildDir "MicLockApo.dll"
 $OutExe = Join-Path $BuildDir "MicLock.exe"
 $SetupExe = Join-Path $DistDir "MicLock-Setup-$Version-win-x64.exe"
 $PortableZip = Join-Path $DistDir "MicLock-$Version-win-x64-portable.zip"
@@ -21,6 +22,26 @@ if (-not (Test-Path $IconPath)) {
     if (Test-Path $genScript) { & $genScript }
 }
 
+# 1. Build native x64 C++ MicLockApo.dll (supports MinGW g++/clang++ or MSVC cl.exe)
+$apoSrc = Join-Path $Root "apo\MicLockApo.cpp"
+$apoDef = Join-Path $Root "apo\MicLockApo.def"
+
+$gpp = Get-Command g++ -ErrorAction SilentlyContinue
+$cl = Get-Command cl -ErrorAction SilentlyContinue
+
+Write-Host "Building native MicLockApo.dll..."
+if ($gpp) {
+    & $gpp.Source -shared -O3 -std=c++17 -m64 -fno-exceptions -fno-rtti -s -static-libgcc -static-libstdc++ "-Wl,--kill-at" $apoSrc $apoDef -o $ApoDll -lole32 -ladvapi32 -luuid
+    if ($LASTEXITCODE -ne 0) { throw "MicLockApo.dll (MinGW) compilation failed ($LASTEXITCODE)" }
+} elseif ($cl) {
+    $objPath = Join-Path $BuildDir "MicLockApo.obj"
+    & $cl.Source /nologo /LD /O2 /std:c++17 /MT /EHsc "/Fo:$objPath" "/Fe:$ApoDll" $apoSrc /link "/DEF:$apoDef" ole32.lib advapi32.lib uuid.lib
+    if ($LASTEXITCODE -ne 0) { throw "MicLockApo.dll (MSVC) compilation failed ($LASTEXITCODE)" }
+} else {
+    throw "No C++ compiler found (need g++ or MSVC cl.exe) to build MicLockApo.dll"
+}
+
+# 2. Build C# MicLock.exe with embedded MicLockApo.dll
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) {
     throw "C# compiler not found at $csc"
@@ -34,6 +55,7 @@ $appArgs = @(
     "/platform:x64",
     "/optimize+",
     "/out:$OutExe",
+    "/resource:$ApoDll,MicLockApo.dll",
     "/reference:System.dll",
     "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",
@@ -48,6 +70,7 @@ Write-Host "Building MicLock.exe..."
 & $csc @appArgs
 if ($LASTEXITCODE -ne 0) { throw "MicLock compilation failed ($LASTEXITCODE)" }
 
+# 3. Build native Windows Installer
 $setupSources = @(
     (Join-Path $Root "installer\SetupAssemblyInfo.cs"),
     (Join-Path $Root "installer\Setup.cs")
@@ -72,6 +95,7 @@ Write-Host "Building $SetupExe..."
 & $csc @setupArgs
 if ($LASTEXITCODE -ne 0) { throw "Setup compilation failed ($LASTEXITCODE)" }
 
+# 4. Package portable archive & SHA-256 checksums
 Write-Host "Packaging portable archive..."
 $stageDir = Join-Path $BuildDir "portable_stage"
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
