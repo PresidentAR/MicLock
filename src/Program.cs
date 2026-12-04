@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -24,20 +25,43 @@ namespace MicLock
             bool startMinimized = false;
             bool runSelfTest = false;
             bool runMeterTest = false;
+            string apoAction = null;
+            string apoTargetId = null;
+            bool apoBypassOem = false;
+            string apoErrorOut = null;
 
             if (args != null)
             {
-                foreach (var arg in args)
+                for (int i = 0; i < args.Length; i++)
                 {
+                    string arg = args[i];
                     if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
                         startMinimized = true;
                     else if (string.Equals(arg, "--self-test", StringComparison.OrdinalIgnoreCase))
                         runSelfTest = true;
                     else if (string.Equals(arg, "--meter-test", StringComparison.OrdinalIgnoreCase))
                         runMeterTest = true;
+                    else if (string.Equals(arg, "--apo-enable", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        apoAction = "enable";
+                        apoTargetId = args[++i];
+                    }
+                    else if (string.Equals(arg, "--apo-disable", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        apoAction = "disable";
+                        apoTargetId = args[++i];
+                    }
+                    else if (string.Equals(arg, "--apo-cleanup", StringComparison.OrdinalIgnoreCase))
+                        apoAction = "cleanup";
+                    else if (string.Equals(arg, "--bypass-oem", StringComparison.OrdinalIgnoreCase))
+                        apoBypassOem = true;
+                    else if (string.Equals(arg, "--error-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        apoErrorOut = args[++i];
                 }
             }
 
+            if (apoAction != null)
+                return RunApoAction(apoAction, apoTargetId, apoBypassOem, apoErrorOut);
             if (runSelfTest)
                 return RunSelfTest();
             if (runMeterTest)
@@ -150,8 +174,41 @@ namespace MicLock
                 Console.WriteLine("HW_AGC_AVAILABLE=" + audio.HardwareAgcAvailable);
                 Console.WriteLine("ENHANCEMENTS_ENABLED=" + audio.AreAudioEnhancementsEnabled());
 
+                // Drift-safe composite APO surgical removal tests
+                string ml = ApoManager.MicLockApoClsid;
+                string[] driftChained = ApoManager.ComputeDetachedCompositeList(
+                    new[] { "{NEW-OEM-CLSID}", ml }, ml, new[] { "{OLD-OEM-CLSID}" }, false);
+                string[] standalone = ApoManager.ComputeDetachedCompositeList(
+                    new[] { ml }, ml, new string[0], false);
+                string[] bypassRestored = ApoManager.ComputeDetachedCompositeList(
+                    new[] { ml }, ml, new[] { "{OLD-OEM-CLSID}" }, true);
+
+                bool surgeryOk =
+                    driftChained.Length == 1 && driftChained[0] == "{NEW-OEM-CLSID}" &&
+                    standalone.Length == 0 &&
+                    bypassRestored.Length == 1 && bypassRestored[0] == "{OLD-OEM-CLSID}";
+                Console.WriteLine("APO_DRIFT_SURGERY_TEST=" + (surgeryOk ? "PASS" : "FAIL"));
+                if (!surgeryOk) return 6;
+
                 return 0;
             }
+        }
+
+        private static int RunApoAction(string action, string targetId, bool bypassOem, string errorFile)
+        {
+            string err;
+            if (action == "enable")
+                err = ApoManager.EnableForEndpointElevated(targetId, bypassOem);
+            else if (action == "disable")
+                err = ApoManager.DisableForEndpointElevated(targetId);
+            else
+                err = ApoManager.CleanupAllElevated();
+
+            if (!string.IsNullOrEmpty(err) && !string.IsNullOrEmpty(errorFile))
+            {
+                try { File.WriteAllText(errorFile, err); } catch { }
+            }
+            return string.IsNullOrEmpty(err) ? 0 : 10;
         }
 
         private static int RunMeterTest()

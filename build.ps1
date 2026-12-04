@@ -38,7 +38,8 @@ $appArgs = @(
     "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Windows.Forms.dll",
-    "/reference:System.Runtime.Serialization.dll"
+    "/reference:System.Runtime.Serialization.dll",
+    "/reference:System.ServiceProcess.dll"
 )
 if (Test-Path $IconPath) { $appArgs += "/win32icon:$IconPath" }
 $appArgs += $appSources
