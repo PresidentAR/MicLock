@@ -25,6 +25,7 @@ namespace MicLock
 
         public const string MicLockApoClsid = "{B6E3A41F-9D2C-4E8B-8C71-5A3F19D2E401}";
         public const string EmbeddedApoResourceName = "MicLockApo.dll";
+        public const string RawProcessingModeGuid = "{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}";
 
         private const string CaptureEndpointsBase = @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
         private const string StateRootPath = @"SOFTWARE\MicLock\State";
@@ -33,6 +34,8 @@ namespace MicLock
         private const string ApoEngineRegPath = @"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\" + MicLockApoClsid;
 
         private const string PkeyFxAssociation = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},0";
+        private const string PkeyFxPreMixClsid = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},1";
+        private const string PkeyFxPostMixClsid = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},2";
         private const string PkeyFxStreamClsid = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},5";
         private const string PkeyFxModeClsid = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},6";
         private const string PkeyFxEndpointClsid = "{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},7";
@@ -45,7 +48,7 @@ namespace MicLock
         private static readonly string[] AllCaptureModes = new[]
         {
             "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}", // DEFAULT
-            "{9D13C8B8-3575-42F9-9311-BA8C060D2152}", // RAW
+            RawProcessingModeGuid,                    // RAW
             "{98951333-B9CD-48B1-A0A3-FF40682D73F7}", // COMMUNICATIONS
             "{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}", // SPEECH
             "{4780004E-7133-41D8-8C74-660DADD2C0EE}"  // MEDIA
@@ -56,7 +59,7 @@ namespace MicLock
             get
             {
                 return Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                     "MicLock",
                     "MicLockApo.dll");
             }
@@ -133,21 +136,6 @@ namespace MicLock
                     key.SetValue("SoftLimiter", limVal, RegistryValueKind.DWord);
                 }
                 return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        public static bool HasAnyRegisteredEndpoints()
-        {
-            try
-            {
-                using (var key = Registry.LocalMachine.OpenSubKey(BackupRootPath, false))
-                {
-                    return key != null && key.GetSubKeyNames().Length > 0;
-                }
             }
             catch
             {
@@ -262,7 +250,7 @@ namespace MicLock
                 if (hadFxKey)
                     GrantAdminsFullControl(fxPath);
 
-                // Record structured backup only on first attach (preserve true original OEM state across re-enables)
+                // Preserve true original OEM state across re-enables on the same endpoint
                 bool hasBackup;
                 using (var bCheck = Registry.LocalMachine.OpenSubKey(BackupRootPath + "\\" + guid, false))
                     hasBackup = (bCheck != null);
@@ -288,6 +276,8 @@ namespace MicLock
 
                     if (bypassOemEffects)
                     {
+                        DeleteValueQuietly(fxKey, PkeyFxPreMixClsid);
+                        DeleteValueQuietly(fxKey, PkeyFxPostMixClsid);
                         DeleteValueQuietly(fxKey, PkeyFxStreamClsid);
                         DeleteValueQuietly(fxKey, PkeyFxModeClsid);
                         DeleteValueQuietly(fxKey, PkeyFxEndpointClsid);
@@ -334,7 +324,6 @@ namespace MicLock
                     fxKey.SetValue(PkeyDisableSysFx, 0, RegistryValueKind.DWord);
                 }
 
-                // Ensure per-endpoint state key exists with default 0 dB / SoftLimiter ON if new
                 using (var sKey = Registry.LocalMachine.CreateSubKey(StateRootPath + "\\" + guid))
                 {
                     if (sKey != null)
@@ -348,10 +337,18 @@ namespace MicLock
 
                 ulong preProbeTicks = GetTickCount64();
                 RestartAudioService();
-                Thread.Sleep(450);
 
-                bool captureOk = LiveMicMeter.ProbeCaptureOpensCleanly(deviceId, 400);
-                ulong heartbeat = ReadHeartbeat(guid);
+                // Retry briefly so slower USB/Bluetooth endpoints finish re-enumerating after Audiosrv restart.
+                bool captureOk = false;
+                ulong heartbeat = 0;
+                for (int attempt = 0; attempt < 4; attempt++)
+                {
+                    Thread.Sleep(350);
+                    captureOk = LiveMicMeter.ProbeCaptureOpensCleanly(deviceId, 350);
+                    heartbeat = ReadHeartbeat(guid);
+                    if (captureOk && heartbeat >= preProbeTicks)
+                        break;
+                }
 
                 if (!captureOk || heartbeat < preProbeTicks)
                 {
@@ -417,15 +414,11 @@ namespace MicLock
                 // Stop Audiosrv before deleting MicLockApo.dll so audiodg.exe releases its file handle.
                 RestartAudioServiceWithAction(delegate
                 {
-                    try
-                    {
-                        string dllPath = InstalledDllPath;
-                        if (File.Exists(dllPath)) File.Delete(dllPath);
-                        string dir = Path.GetDirectoryName(dllPath);
-                        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0)
-                            Directory.Delete(dir, false);
-                    }
-                    catch { }
+                    DeleteDllAndEmptyDir(InstalledDllPath);
+                    DeleteDllAndEmptyDir(Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "MicLock",
+                        "MicLockApo.dll"));
                 });
 
                 return null;
@@ -436,6 +429,18 @@ namespace MicLock
             }
         }
 
+        private static void DeleteDllAndEmptyDir(string dllPath)
+        {
+            try
+            {
+                if (File.Exists(dllPath)) File.Delete(dllPath);
+                string dir = Path.GetDirectoryName(dllPath);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0)
+                    Directory.Delete(dir, false);
+            }
+            catch { }
+        }
+
         private static void DetachEndpointRegistry(string guid)
         {
             string endpointPath = CaptureEndpointsBase + "\\" + guid;
@@ -443,6 +448,11 @@ namespace MicLock
 
             bool hadFxKey = true;
             bool wasBypass = false;
+            bool hadFxAssociation = true;
+            bool hadMfxModes = true;
+            bool hadDisableSysFx = true;
+            string origPreMix = null;
+            string origPostMix = null;
             string[] origCompMfx = null;
             string origSingleMfx = null;
             string[] origCompSfx = null;
@@ -456,10 +466,13 @@ namespace MicLock
             {
                 if (bKey != null)
                 {
-                    object hf = bKey.GetValue("HadFxKey");
-                    if (hf is int) hadFxKey = ((int)hf) != 0;
-                    object bp = bKey.GetValue("BypassOemMode");
-                    if (bp is int) wasBypass = ((int)bp) != 0;
+                    hadFxKey = ReadInt(bKey, "HadFxKey", 1) != 0;
+                    wasBypass = ReadInt(bKey, "BypassOemMode", 0) != 0;
+                    hadFxAssociation = ReadInt(bKey, "HadFxAssociation", hadFxKey ? 1 : 0) != 0;
+                    hadMfxModes = ReadInt(bKey, "HadMfxModes", hadFxKey ? 1 : 0) != 0;
+                    hadDisableSysFx = ReadInt(bKey, "HadDisableSysFx", hadFxKey ? 1 : 0) != 0;
+                    origPreMix = bKey.GetValue("OrigPreMixClsid") as string;
+                    origPostMix = bKey.GetValue("OrigPostMixClsid") as string;
                     origCompMfx = bKey.GetValue("OrigCompositeMfx") as string[];
                     origSingleMfx = bKey.GetValue("OrigMfxClsid") as string;
                     origCompSfx = bKey.GetValue("OrigCompositeSfx") as string[];
@@ -482,55 +495,64 @@ namespace MicLock
                     {
                         if (fxKey != null)
                         {
-                            var backupOemList = new List<string>();
-                            if (origCompMfx != null) backupOemList.AddRange(origCompMfx);
-                            if (!string.IsNullOrWhiteSpace(origSingleMfx) && !ContainsClsid(backupOemList.ToArray(), origSingleMfx))
-                                backupOemList.Add(origSingleMfx);
-
                             string[] currentComp = fxKey.GetValue(PkeyCompositeMfx) as string[];
-                            string[] nextComp = ComputeDetachedCompositeList(currentComp, MicLockApoClsid, backupOemList.ToArray(), wasBypass);
+                            string currentSingle = fxKey.GetValue(PkeyFxModeClsid) as string;
+                            bool micLockPresent = ContainsClsid(currentComp, MicLockApoClsid) ||
+                                string.Equals(currentSingle, MicLockApoClsid, StringComparison.OrdinalIgnoreCase);
 
-                            if (nextComp.Length > 0)
+                            // If a newer driver update already replaced FxProperties without MicLock, do not clobber it.
+                            if (micLockPresent)
                             {
-                                // If original driver used legacy single MFX CLSID and no drift occurred, restore single key
-                                if (origCompMfx == null && !string.IsNullOrWhiteSpace(origSingleMfx) &&
-                                    nextComp.Length == 1 && string.Equals(nextComp[0], origSingleMfx, StringComparison.OrdinalIgnoreCase))
+                                var backupOemList = new List<string>();
+                                if (origCompMfx != null) backupOemList.AddRange(origCompMfx);
+                                if (!string.IsNullOrWhiteSpace(origSingleMfx) && !ContainsClsid(backupOemList.ToArray(), origSingleMfx))
+                                    backupOemList.Add(origSingleMfx);
+
+                                string[] nextComp = ComputeDetachedCompositeList(currentComp, MicLockApoClsid, backupOemList.ToArray(), wasBypass);
+
+                                if (nextComp.Length > 0)
                                 {
-                                    DeleteValueQuietly(fxKey, PkeyCompositeMfx);
-                                    fxKey.SetValue(PkeyFxModeClsid, origSingleMfx, RegistryValueKind.String);
+                                    if (origCompMfx == null && !string.IsNullOrWhiteSpace(origSingleMfx) &&
+                                        nextComp.Length == 1 && string.Equals(nextComp[0], origSingleMfx, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        DeleteValueQuietly(fxKey, PkeyCompositeMfx);
+                                        fxKey.SetValue(PkeyFxModeClsid, origSingleMfx, RegistryValueKind.String);
+                                    }
+                                    else
+                                    {
+                                        fxKey.SetValue(PkeyCompositeMfx, nextComp, RegistryValueKind.MultiString);
+                                    }
                                 }
                                 else
                                 {
-                                    fxKey.SetValue(PkeyCompositeMfx, nextComp, RegistryValueKind.MultiString);
+                                    DeleteValueQuietly(fxKey, PkeyCompositeMfx);
+                                    if (string.Equals(currentSingle, MicLockApoClsid, StringComparison.OrdinalIgnoreCase))
+                                        DeleteValueQuietly(fxKey, PkeyFxModeClsid);
                                 }
+
+                                if (wasBypass)
+                                {
+                                    if (!string.IsNullOrWhiteSpace(origPreMix)) fxKey.SetValue(PkeyFxPreMixClsid, origPreMix, RegistryValueKind.String);
+                                    if (!string.IsNullOrWhiteSpace(origPostMix)) fxKey.SetValue(PkeyFxPostMixClsid, origPostMix, RegistryValueKind.String);
+                                    if (origCompSfx != null) fxKey.SetValue(PkeyCompositeSfx, origCompSfx, RegistryValueKind.MultiString);
+                                    else if (!string.IsNullOrWhiteSpace(origSingleSfx)) fxKey.SetValue(PkeyFxStreamClsid, origSingleSfx, RegistryValueKind.String);
+                                    if (origCompEfx != null) fxKey.SetValue(PkeyCompositeEfx, origCompEfx, RegistryValueKind.MultiString);
+                                    else if (!string.IsNullOrWhiteSpace(origSingleEfx)) fxKey.SetValue(PkeyFxEndpointClsid, origSingleEfx, RegistryValueKind.String);
+                                }
+
+                                if (hadMfxModes && origModes != null && origModes.Length > 0)
+                                    fxKey.SetValue(PkeyMfxModes, origModes, RegistryValueKind.MultiString);
+                                else if (!hadMfxModes)
+                                    DeleteValueQuietly(fxKey, PkeyMfxModes);
+
+                                if (hadDisableSysFx && origDisableSysFx.HasValue)
+                                    fxKey.SetValue(PkeyDisableSysFx, origDisableSysFx.Value, RegistryValueKind.DWord);
+                                else if (!hadDisableSysFx)
+                                    DeleteValueQuietly(fxKey, PkeyDisableSysFx);
+
+                                if (!hadFxAssociation)
+                                    DeleteValueQuietly(fxKey, PkeyFxAssociation);
                             }
-                            else
-                            {
-                                DeleteValueQuietly(fxKey, PkeyCompositeMfx);
-                                if (string.Equals(fxKey.GetValue(PkeyFxModeClsid) as string, MicLockApoClsid, StringComparison.OrdinalIgnoreCase))
-                                    DeleteValueQuietly(fxKey, PkeyFxModeClsid);
-                            }
-
-                            if (wasBypass)
-                            {
-                                if (origCompSfx != null) fxKey.SetValue(PkeyCompositeSfx, origCompSfx, RegistryValueKind.MultiString);
-                                else if (!string.IsNullOrWhiteSpace(origSingleSfx)) fxKey.SetValue(PkeyFxStreamClsid, origSingleSfx, RegistryValueKind.String);
-                                if (origCompEfx != null) fxKey.SetValue(PkeyCompositeEfx, origCompEfx, RegistryValueKind.MultiString);
-                                else if (!string.IsNullOrWhiteSpace(origSingleEfx)) fxKey.SetValue(PkeyFxEndpointClsid, origSingleEfx, RegistryValueKind.String);
-                            }
-
-                            if (origModes != null && origModes.Length > 0)
-                                fxKey.SetValue(PkeyMfxModes, origModes, RegistryValueKind.MultiString);
-                            else if (!hadFxKey)
-                                DeleteValueQuietly(fxKey, PkeyMfxModes);
-
-                            if (origDisableSysFx.HasValue)
-                                fxKey.SetValue(PkeyDisableSysFx, origDisableSysFx.Value, RegistryValueKind.DWord);
-                            else if (!hadFxKey)
-                                DeleteValueQuietly(fxKey, PkeyDisableSysFx);
-
-                            if (!hadFxKey)
-                                DeleteValueQuietly(fxKey, PkeyFxAssociation);
                         }
                     }
 
@@ -556,11 +578,24 @@ namespace MicLock
                 if (bKey == null) return;
                 bKey.SetValue("HadFxKey", hadFxKey ? 1 : 0, RegistryValueKind.DWord);
                 bKey.SetValue("BypassOemMode", bypassOem ? 1 : 0, RegistryValueKind.DWord);
-                if (!hadFxKey) return;
+
+                if (!hadFxKey)
+                {
+                    bKey.SetValue("HadFxAssociation", 0, RegistryValueKind.DWord);
+                    bKey.SetValue("HadMfxModes", 0, RegistryValueKind.DWord);
+                    bKey.SetValue("HadDisableSysFx", 0, RegistryValueKind.DWord);
+                    return;
+                }
 
                 using (var fxKey = Registry.LocalMachine.OpenSubKey(fxPath, false))
                 {
                     if (fxKey == null) return;
+                    bKey.SetValue("HadFxAssociation", fxKey.GetValue(PkeyFxAssociation) != null ? 1 : 0, RegistryValueKind.DWord);
+                    bKey.SetValue("HadMfxModes", fxKey.GetValue(PkeyMfxModes) != null ? 1 : 0, RegistryValueKind.DWord);
+                    bKey.SetValue("HadDisableSysFx", fxKey.GetValue(PkeyDisableSysFx) != null ? 1 : 0, RegistryValueKind.DWord);
+
+                    CopyRegValue(fxKey, PkeyFxPreMixClsid, bKey, "OrigPreMixClsid");
+                    CopyRegValue(fxKey, PkeyFxPostMixClsid, bKey, "OrigPostMixClsid");
                     CopyRegValue(fxKey, PkeyFxModeClsid, bKey, "OrigMfxClsid");
                     CopyRegValue(fxKey, PkeyCompositeMfx, bKey, "OrigCompositeMfx");
                     CopyRegValue(fxKey, PkeyFxStreamClsid, bKey, "OrigSfxClsid");
@@ -573,6 +608,12 @@ namespace MicLock
             }
         }
 
+        private static int ReadInt(RegistryKey key, string name, int fallback)
+        {
+            object val = key.GetValue(name);
+            return val is int ? (int)val : fallback;
+        }
+
         private static void CopyRegValue(RegistryKey src, string srcName, RegistryKey dst, string dstName)
         {
             object val = src.GetValue(srcName);
@@ -583,7 +624,9 @@ namespace MicLock
         private static void InstallAndRegisterApoDll()
         {
             string dllPath = InstalledDllPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(dllPath));
+            string dllDir = Path.GetDirectoryName(dllPath);
+            Directory.CreateDirectory(dllDir);
+            HardenDirectoryAcl(dllDir);
 
             byte[] payload;
             using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedApoResourceName))
@@ -618,6 +661,7 @@ namespace MicLock
                     RestartAudioServiceWithAction(delegate { File.WriteAllBytes(dllPath, payload); });
                 }
             }
+            HardenFileAcl(dllPath);
 
             using (var clsidKey = Registry.LocalMachine.CreateSubKey(ClsidRegPath))
             {
@@ -650,6 +694,32 @@ namespace MicLock
             }
         }
 
+        // Prevents non-admin users from replacing MicLockApo.dll loaded by audiodg.exe (LOCAL SERVICE).
+        private static void HardenDirectoryAcl(string dirPath)
+        {
+            var sec = new DirectorySecurity();
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            sec.SetAccessRuleProtection(true, false);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            Directory.SetAccessControl(dirPath, sec);
+        }
+
+        private static void HardenFileAcl(string filePath)
+        {
+            var sec = new FileSecurity();
+            sec.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            sec.SetAccessRuleProtection(true, false);
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            File.SetAccessControl(filePath, sec);
+        }
+
         private static void EnsureStateRootAcl()
         {
             using (var key = Registry.LocalMachine.CreateSubKey(StateRootPath))
@@ -667,19 +737,16 @@ namespace MicLock
 
         private static ulong ReadHeartbeat(string guid)
         {
-            foreach (string sub in new[] { guid, "default" })
+            try
             {
-                try
+                using (var key = Registry.LocalMachine.OpenSubKey(StateRootPath + "\\" + guid, false))
                 {
-                    using (var key = Registry.LocalMachine.OpenSubKey(StateRootPath + "\\" + sub, false))
-                    {
-                        if (key == null) continue;
-                        object val = key.GetValue("LastHeartbeat");
-                        if (val is long) return unchecked((ulong)(long)val);
-                    }
+                    if (key == null) return 0;
+                    object val = key.GetValue("LastHeartbeat");
+                    if (val is long) return unchecked((ulong)(long)val);
                 }
-                catch { }
             }
+            catch { }
             return 0;
         }
 
@@ -693,15 +760,16 @@ namespace MicLock
             using (var sc = new ServiceController("Audiosrv"))
             {
                 if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
-                {
                     sc.Stop();
+                if (sc.Status != ServiceControllerStatus.Stopped)
                     sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(10));
-                }
+
                 if (whileStopped != null)
                 {
                     Thread.Sleep(250);
                     whileStopped();
                 }
+
                 sc.Start();
                 sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
             }

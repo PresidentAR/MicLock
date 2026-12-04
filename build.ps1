@@ -22,23 +22,41 @@ if (-not (Test-Path $IconPath)) {
     if (Test-Path $genScript) { & $genScript }
 }
 
-# 1. Build native x64 C++ MicLockApo.dll (supports MinGW g++/clang++ or MSVC cl.exe)
+# 1. Build native x64 C++ MicLockApo.dll (prefer MSVC cl.exe when available, else MinGW g++)
 $apoSrc = Join-Path $Root "apo\MicLockApo.cpp"
 $apoDef = Join-Path $Root "apo\MicLockApo.def"
+$apoTestSrc = Join-Path $Root "apo\test_apo.cpp"
+$apoTestExe = Join-Path $BuildDir "test_apo.exe"
 
-$gpp = Get-Command g++ -ErrorAction SilentlyContinue
 $cl = Get-Command cl -ErrorAction SilentlyContinue
+$gpp = Get-Command g++ -ErrorAction SilentlyContinue
 
 Write-Host "Building native MicLockApo.dll..."
-if ($gpp) {
-    & $gpp.Source -shared -O3 -std=c++17 -m64 -fno-exceptions -fno-rtti -s -static-libgcc -static-libstdc++ "-Wl,--kill-at" $apoSrc $apoDef -o $ApoDll -lole32 -ladvapi32 -luuid
-    if ($LASTEXITCODE -ne 0) { throw "MicLockApo.dll (MinGW) compilation failed ($LASTEXITCODE)" }
-} elseif ($cl) {
+if ($cl) {
     $objPath = Join-Path $BuildDir "MicLockApo.obj"
-    & $cl.Source /nologo /LD /O2 /std:c++17 /MT /EHsc "/Fo:$objPath" "/Fe:$ApoDll" $apoSrc /link "/DEF:$apoDef" ole32.lib advapi32.lib uuid.lib
+    & $cl.Source /nologo /LD /O2 /std:c++17 /MT /EHsc /D_CRT_SECURE_NO_WARNINGS "/Fo:$objPath" "/Fe:$ApoDll" $apoSrc /link "/DEF:$apoDef" ole32.lib advapi32.lib uuid.lib
     if ($LASTEXITCODE -ne 0) { throw "MicLockApo.dll (MSVC) compilation failed ($LASTEXITCODE)" }
+
+    $testObj = Join-Path $BuildDir "test_apo.obj"
+    & $cl.Source /nologo /O2 /std:c++17 /MT /EHsc /D_CRT_SECURE_NO_WARNINGS "/Fo:$testObj" "/Fe:$apoTestExe" $apoTestSrc ole32.lib uuid.lib
+    if ($LASTEXITCODE -ne 0) { throw "test_apo.exe (MSVC) compilation failed ($LASTEXITCODE)" }
+} elseif ($gpp) {
+    & $gpp.Source -shared -O3 -std=c++17 -m64 -fno-exceptions -fno-rtti -s -static -static-libgcc -static-libstdc++ "-Wl,--kill-at" $apoSrc $apoDef -o $ApoDll -lole32 -ladvapi32 -luuid
+    if ($LASTEXITCODE -ne 0) { throw "MicLockApo.dll (MinGW) compilation failed ($LASTEXITCODE)" }
+
+    & $gpp.Source -O2 -std=c++17 -m64 $apoTestSrc -o $apoTestExe -lole32 -luuid
+    if ($LASTEXITCODE -ne 0) { throw "test_apo.exe (MinGW) compilation failed ($LASTEXITCODE)" }
 } else {
-    throw "No C++ compiler found (need g++ or MSVC cl.exe) to build MicLockApo.dll"
+    throw "No C++ compiler found (need MSVC cl.exe or MinGW g++) to build MicLockApo.dll"
+}
+
+Write-Host "Running native APO DSP & COM unit tests..."
+Push-Location $Root
+try {
+    & $apoTestExe
+    if ($LASTEXITCODE -ne 0) { throw "test_apo.exe failed ($LASTEXITCODE)" }
+} finally {
+    Pop-Location
 }
 
 # 2. Build C# MicLock.exe with embedded MicLockApo.dll

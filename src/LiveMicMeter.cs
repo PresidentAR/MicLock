@@ -25,6 +25,7 @@ namespace MicLock
 
         private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
         private static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+        private static readonly Guid SubtypePcm = new Guid("00000001-0000-0010-8000-00AA00389B71");
         private static readonly Guid SubtypeIeeeFloat = new Guid("00000003-0000-0010-8000-00AA00389B71");
 
         private readonly object _stateLock = new object();
@@ -35,6 +36,7 @@ namespace MicLock
 
         public bool IsRunning { get { return _running; } }
         public event Action<MicLevelSample> SampleAvailable;
+        public event Action CaptureStopped;
 
         public bool Start(string deviceIdOrNullForDefault)
         {
@@ -88,8 +90,9 @@ namespace MicLock
                 if (!meter.Start(deviceIdOrNullForDefault))
                     return false;
                 Thread.Sleep(Math.Max(50, durationMs));
+                bool stillRunning = meter.IsRunning;
                 meter.Stop();
-                return true;
+                return stillRunning;
             }
         }
 
@@ -121,6 +124,7 @@ namespace MicLock
             IAudioCaptureClient capture = null;
             IntPtr mixFormatPtr = IntPtr.Zero;
             bool signaledReady = false;
+            bool disconnectedUnexpectedly = false;
 
             try
             {
@@ -128,8 +132,6 @@ namespace MicLock
                 int hr = string.IsNullOrWhiteSpace(deviceId)
                     ? enumerator.GetDefaultAudioEndpoint(ECapture, ERoleConsole, out device)
                     : enumerator.GetDevice(deviceId, out device);
-                if (hr != 0 || device == null)
-                    hr = enumerator.GetDefaultAudioEndpoint(ECapture, ERoleConsole, out device);
                 if (hr != 0 || device == null) return;
 
                 object clientObj;
@@ -147,16 +149,16 @@ namespace MicLock
                 ushort cbSize = (ushort)Marshal.ReadInt16(mixFormatPtr, 16);
 
                 bool isFloat = (formatTag == WaveFormatIeeeFloat && bitsPerSample == 32);
-                bool isPcm16 = (formatTag == WaveFormatPcm && bitsPerSample == 16);
+                bool isPcm = (formatTag == WaveFormatPcm && (bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32));
                 if (formatTag == WaveFormatExtensible && cbSize >= 22)
                 {
                     byte[] guidBytes = new byte[16];
                     Marshal.Copy(IntPtr.Add(mixFormatPtr, 24), guidBytes, 0, 16);
                     var subFormat = new Guid(guidBytes);
                     isFloat = (subFormat == SubtypeIeeeFloat && bitsPerSample == 32);
-                    isPcm16 = (!isFloat && bitsPerSample == 16);
+                    isPcm = (subFormat == SubtypePcm && (bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32));
                 }
-                if (channels == 0 || (!isFloat && !isPcm16))
+                if (channels == 0 || (!isFloat && !isPcm))
                     return;
 
                 // 100ms shared-mode capture buffer in 100-nanosecond units
@@ -178,7 +180,9 @@ namespace MicLock
                 signaledReady = true;
 
                 float[] floatScratch = new float[2048];
-                short[] pcmScratch = new short[2048];
+                short[] pcm16Scratch = new short[2048];
+                int[] pcm32Scratch = new int[2048];
+                byte[] pcm24Scratch = new byte[6144];
                 float smoothedDb = FloorDb;
                 float peakHoldDb = FloorDb;
                 long peakHoldTicks = 0;
@@ -188,14 +192,25 @@ namespace MicLock
                 {
                     float blockPeak = 0f;
                     uint nextPacketFrames;
-                    while (capture.GetNextPacketSize(out nextPacketFrames) == 0 && nextPacketFrames > 0)
+                    int pktHr = capture.GetNextPacketSize(out nextPacketFrames);
+                    if (pktHr < 0)
+                    {
+                        disconnectedUnexpectedly = true;
+                        break;
+                    }
+
+                    while (pktHr == 0 && nextPacketFrames > 0)
                     {
                         IntPtr dataPtr;
                         uint framesRead;
                         uint flags;
                         ulong devPos, qpcPos;
-                        if (capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos) != 0)
+                        int bufHr = capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos);
+                        if (bufHr < 0)
+                        {
+                            disconnectedUnexpectedly = true;
                             break;
+                        }
 
                         try
                         {
@@ -213,14 +228,38 @@ namespace MicLock
                                         if (a > blockPeak) blockPeak = a;
                                     }
                                 }
-                                else if (isPcm16)
+                                else if (bitsPerSample == 16)
                                 {
-                                    if (pcmScratch.Length < totalSamples)
-                                        pcmScratch = new short[totalSamples];
-                                    Marshal.Copy(dataPtr, pcmScratch, 0, totalSamples);
+                                    if (pcm16Scratch.Length < totalSamples)
+                                        pcm16Scratch = new short[totalSamples];
+                                    Marshal.Copy(dataPtr, pcm16Scratch, 0, totalSamples);
                                     for (int i = 0; i < totalSamples; i++)
                                     {
-                                        float a = Math.Abs(pcmScratch[i] / 32768f);
+                                        float a = Math.Abs(pcm16Scratch[i] / 32768f);
+                                        if (a > blockPeak) blockPeak = a;
+                                    }
+                                }
+                                else if (bitsPerSample == 24)
+                                {
+                                    int byteCount = totalSamples * 3;
+                                    if (pcm24Scratch.Length < byteCount)
+                                        pcm24Scratch = new byte[byteCount];
+                                    Marshal.Copy(dataPtr, pcm24Scratch, 0, byteCount);
+                                    for (int i = 0; i < byteCount; i += 3)
+                                    {
+                                        int v = (pcm24Scratch[i] | (pcm24Scratch[i + 1] << 8) | ((sbyte)pcm24Scratch[i + 2] << 16));
+                                        float a = Math.Abs(v / 8388608f);
+                                        if (a > blockPeak) blockPeak = a;
+                                    }
+                                }
+                                else if (bitsPerSample == 32)
+                                {
+                                    if (pcm32Scratch.Length < totalSamples)
+                                        pcm32Scratch = new int[totalSamples];
+                                    Marshal.Copy(dataPtr, pcm32Scratch, 0, totalSamples);
+                                    for (int i = 0; i < totalSamples; i++)
+                                    {
+                                        float a = Math.Abs((float)(pcm32Scratch[i] / 2147483648.0));
                                         if (a > blockPeak) blockPeak = a;
                                     }
                                 }
@@ -230,7 +269,17 @@ namespace MicLock
                         {
                             capture.ReleaseBuffer(framesRead);
                         }
+
+                        pktHr = capture.GetNextPacketSize(out nextPacketFrames);
+                        if (pktHr < 0)
+                        {
+                            disconnectedUnexpectedly = true;
+                            break;
+                        }
                     }
+
+                    if (disconnectedUnexpectedly)
+                        break;
 
                     float rawDb = blockPeak > 0.001f ? (float)(20.0 * Math.Log10(blockPeak)) : FloorDb;
                     if (rawDb < FloorDb) rawDb = FloorDb;
@@ -265,10 +314,11 @@ namespace MicLock
             }
             catch
             {
-                // Device disconnected or audio service restarted
+                disconnectedUnexpectedly = true;
             }
             finally
             {
+                _running = false;
                 if (!signaledReady)
                 {
                     try { readyEvent.Set(); } catch { }
@@ -278,6 +328,12 @@ namespace MicLock
                 ReleaseCom(ref client);
                 ReleaseCom(ref device);
                 ReleaseCom(ref enumerator);
+
+                if (disconnectedUnexpectedly)
+                {
+                    var stopped = CaptureStopped;
+                    if (stopped != null) stopped();
+                }
             }
         }
 

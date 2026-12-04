@@ -204,8 +204,11 @@ class MicLockBoostApo final
         HKEY key = nullptr;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
             swprintf(subKey, 128, L"%s\\default", kStateRootPath);
-            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
+                _gainLinear.store(1.0f, std::memory_order_relaxed);
+                _softLimiter.store(1, std::memory_order_relaxed);
                 return;
+            }
         }
 
         DWORD gainTenths = 0;
@@ -215,6 +218,8 @@ class MicLockBoostApo final
             type == REG_DWORD) {
             if (gainTenths > 300) gainTenths = 300;
             _gainLinear.store(DbToLinear(static_cast<float>(gainTenths) / 10.0f), std::memory_order_relaxed);
+        } else {
+            _gainLinear.store(1.0f, std::memory_order_relaxed);
         }
 
         DWORD limiter = 1;
@@ -222,6 +227,8 @@ class MicLockBoostApo final
         if (RegQueryValueExW(key, L"SoftLimiter", nullptr, &type, reinterpret_cast<BYTE*>(&limiter), &size) == ERROR_SUCCESS &&
             type == REG_DWORD) {
             _softLimiter.store(limiter != 0 ? 1 : 0, std::memory_order_relaxed);
+        } else {
+            _softLimiter.store(1, std::memory_order_relaxed);
         }
 
         RegCloseKey(key);
@@ -252,12 +259,13 @@ class MicLockBoostApo final
 
         HANDLE handles[2] = {self->_stopEvent, regEvent};
         for (;;) {
+            // Arm notification before reading so rapid slider edits during ReloadStateFromRegistry are never missed.
             if (RegNotifyChangeKeyValue(rootKey, TRUE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, regEvent, TRUE) != ERROR_SUCCESS)
                 break;
+            self->ReloadStateFromRegistry();
             DWORD wait = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
             if (wait != WAIT_OBJECT_0 + 1)
                 break;
-            self->ReloadStateFromRegistry();
         }
 
         CloseHandle(regEvent);
@@ -275,7 +283,7 @@ class MicLockBoostApo final
     void StopWatcher() {
         if (_stopEvent) SetEvent(_stopEvent);
         if (_watchThread) {
-            WaitForSingleObject(_watchThread, 1500);
+            WaitForSingleObject(_watchThread, INFINITE);
             CloseHandle(_watchThread);
             _watchThread = nullptr;
         }

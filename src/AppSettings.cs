@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -6,6 +7,14 @@ using Microsoft.Win32;
 
 namespace MicLock
 {
+    [DataContract]
+    public sealed class EndpointBoostEntry
+    {
+        [DataMember] public string EndpointGuid { get; set; }
+        [DataMember] public float SoftwareBoostDb { get; set; }
+        [DataMember] public bool SoftLimiterEnabled { get; set; }
+    }
+
     [DataContract]
     public sealed class AppSettings
     {
@@ -24,6 +33,7 @@ namespace MicLock
         [DataMember] public bool SoftLimiterEnabled { get; set; }
         [DataMember] public bool LockHardwareAgc { get; set; }
         [DataMember] public bool TargetHardwareAgcEnabled { get; set; }
+        [DataMember] public List<EndpointBoostEntry> EndpointBoosts { get; set; }
 
         public AppSettings()
         {
@@ -49,6 +59,53 @@ namespace MicLock
             SoftLimiterEnabled = true;
             LockHardwareAgc = false;
             TargetHardwareAgcEnabled = false;
+            EndpointBoosts = new List<EndpointBoostEntry>();
+        }
+
+        public void GetSoftwareBoost(string deviceId, out float boostDb, out bool softLimiter)
+        {
+            string guid = ExtractEndpointGuid(deviceId);
+            if (EndpointBoosts != null)
+            {
+                for (int i = 0; i < EndpointBoosts.Count; i++)
+                {
+                    var e = EndpointBoosts[i];
+                    if (e != null && string.Equals(e.EndpointGuid, guid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        boostDb = Math.Max(0f, Math.Min(30f, e.SoftwareBoostDb));
+                        softLimiter = e.SoftLimiterEnabled;
+                        return;
+                    }
+                }
+            }
+            boostDb = 0f;
+            softLimiter = true;
+        }
+
+        public void SetSoftwareBoost(string deviceId, float boostDb, bool softLimiter)
+        {
+            string guid = ExtractEndpointGuid(deviceId);
+            float clamped = Math.Max(0f, Math.Min(30f, boostDb));
+            if (EndpointBoosts == null)
+                EndpointBoosts = new List<EndpointBoostEntry>();
+
+            for (int i = 0; i < EndpointBoosts.Count; i++)
+            {
+                var e = EndpointBoosts[i];
+                if (e != null && string.Equals(e.EndpointGuid, guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    e.SoftwareBoostDb = clamped;
+                    e.SoftLimiterEnabled = softLimiter;
+                    return;
+                }
+            }
+
+            EndpointBoosts.Add(new EndpointBoostEntry
+            {
+                EndpointGuid = guid,
+                SoftwareBoostDb = clamped,
+                SoftLimiterEnabled = softLimiter
+            });
         }
 
         public static string ExtractEndpointGuid(string deviceId)
@@ -95,6 +152,8 @@ namespace MicLock
                         {
                             loaded.TargetVolumePercent = Math.Max(0, Math.Min(100, loaded.TargetVolumePercent));
                             loaded.SoftwareBoostDb = Math.Max(0f, Math.Min(30f, loaded.SoftwareBoostDb));
+                            if (loaded.EndpointBoosts == null)
+                                loaded.EndpointBoosts = new List<EndpointBoostEntry>();
                             return loaded;
                         }
                     }

@@ -1021,6 +1021,12 @@ namespace MicLock
                     _lblClipBadge.Visible = sample.IsClipping;
                 });
             };
+
+            _meter.CaptureStopped += delegate
+            {
+                if (_exiting) return;
+                SafeUiInvoke(StopMicTest);
+            };
         }
 
         private void LoadDevicesAndAttach(bool initialLoad)
@@ -1068,7 +1074,11 @@ namespace MicLock
         {
             EnforceLockedLevels(false);
             if (_apoActiveOnDevice)
-                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+            {
+                float savedDb; bool savedLim;
+                _settings.GetSoftwareBoost(_audio.ActiveDeviceId, out savedDb, out savedLim);
+                ApoManager.WriteLiveState(_audio.ActiveDeviceId, savedDb, savedLim);
+            }
 
             _updatingUi = true;
             SyncAllLevelControlsFromAudio();
@@ -1099,10 +1109,13 @@ namespace MicLock
             var status = ApoManager.GetStatus(_audio.ActiveDeviceId);
             _apoActiveOnDevice = status.IsEnabled;
 
-            int dbVal = Math.Max(0, Math.Min(30, (int)Math.Round(status.IsEnabled ? status.LiveGainDb : _settings.SoftwareBoostDb)));
+            float savedDb; bool savedLim;
+            _settings.GetSoftwareBoost(_audio.ActiveDeviceId, out savedDb, out savedLim);
+
+            int dbVal = Math.Max(0, Math.Min(30, (int)Math.Round(status.IsEnabled ? status.LiveGainDb : savedDb)));
             _trkSoftBoost.Value = dbVal;
             _trkSoftBoost.Enabled = status.IsEnabled;
-            _chkSoftLimiter.Checked = status.IsEnabled ? status.SoftLimiterEnabled : _settings.SoftLimiterEnabled;
+            _chkSoftLimiter.Checked = status.IsEnabled ? status.SoftLimiterEnabled : savedLim;
             _chkBypassOem.Checked = status.IsBypassOemMode;
             _chkBypassOem.ForeColor = status.IsEnabled ? TextSecondary : TextPrimary;
 
@@ -1324,7 +1337,9 @@ namespace MicLock
             {
                 if (_apoActiveOnDevice)
                 {
-                    ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+                    float savedDb; bool savedLim;
+                    _settings.GetSoftwareBoost(_audio.ActiveDeviceId, out savedDb, out savedLim);
+                    ApoManager.WriteLiveState(_audio.ActiveDeviceId, savedDb, savedLim);
                     _updatingUi = true;
                     SyncSoftwareBoostUi();
                     _updatingUi = false;
@@ -1404,8 +1419,7 @@ namespace MicLock
             _settings.LockVolumeEnabled = _chkLockVolume.Checked;
             _settings.LockBoostEnabled = _chkLockBoost.Checked;
             _settings.StartWithWindows = _chkStartup.Checked;
-            _settings.SoftwareBoostDb = _trkSoftBoost.Value;
-            _settings.SoftLimiterEnabled = _chkSoftLimiter.Checked;
+            _settings.SetSoftwareBoost(_audio.ActiveDeviceId, _trkSoftBoost.Value, _chkSoftLimiter.Checked);
             _settings.LockHardwareAgc = _chkLockHardwareAgc.Checked;
             _settings.TargetHardwareAgcEnabled = _chkHardwareAgc.Checked;
 
@@ -1426,7 +1440,7 @@ namespace MicLock
             if (_audio.HardwareAgcAvailable)
                 _audio.SetHardwareAgcEnabled(_settings.TargetHardwareAgcEnabled);
             if (_apoActiveOnDevice)
-                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+                ApoManager.WriteLiveState(_audio.ActiveDeviceId, _trkSoftBoost.Value, _chkSoftLimiter.Checked);
 
             _updatingUi = true;
             SyncSoftwareBoostUi();
@@ -1436,8 +1450,8 @@ namespace MicLock
             string summary = _settings.TargetVolumePercent + "%";
             if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
                 summary += " / HW " + FormatDb(_settings.TargetBoostDb);
-            if (_apoActiveOnDevice && _settings.SoftwareBoostDb > 0.01f)
-                summary += " / SW " + FormatDb(_settings.SoftwareBoostDb);
+            if (_apoActiveOnDevice && _trkSoftBoost.Value > 0)
+                summary += " / SW " + FormatDb(_trkSoftBoost.Value);
 
             _lblFeedback.Text = _settings.LockVolumeEnabled
                 ? "Saved! Locked at " + summary + "."
@@ -1527,8 +1541,10 @@ namespace MicLock
             string trayText = locked
                 ? "MicLock — Locked at " + _settings.TargetVolumePercent + "%"
                 : "MicLock — Paused";
-            if (_apoActiveOnDevice && _settings.SoftwareBoostDb > 0.01f)
-                trayText += " (SW " + FormatDbShort(_settings.SoftwareBoostDb) + ")";
+            float curSwDb; bool curSwLim;
+            _settings.GetSoftwareBoost(_audio.ActiveDeviceId, out curSwDb, out curSwLim);
+            if (_apoActiveOnDevice && curSwDb > 0.01f)
+                trayText += " (SW " + FormatDbShort(curSwDb) + ")";
             else if (_settings.HasTargetBoostDb && _audio.CurrentBoostInfo != null && _audio.CurrentBoostInfo.Available)
                 trayText += " (" + FormatDbShort(_settings.TargetBoostDb) + ")";
             // WinForms NotifyIcon.Text throws ArgumentOutOfRangeException above 63 characters.
@@ -1566,9 +1582,15 @@ namespace MicLock
                 if (_hasUnsavedSliderEdit)
                 {
                     _hasUnsavedSliderEdit = false;
+                    // Re-attach back to the saved device first in case the user previewed another mic.
+                    LoadDevicesAndAttach(false);
                     EnforceLockedLevels(false);
                     if (_apoActiveOnDevice)
-                        ApoManager.WriteLiveState(_audio.ActiveDeviceId, _settings.SoftwareBoostDb, _settings.SoftLimiterEnabled);
+                    {
+                        float savedDb; bool savedLim;
+                        _settings.GetSoftwareBoost(_audio.ActiveDeviceId, out savedDb, out savedLim);
+                        ApoManager.WriteLiveState(_audio.ActiveDeviceId, savedDb, savedLim);
+                    }
                     _updatingUi = true;
                     SyncAllLevelControlsFromAudio();
                     SyncSoftwareBoostUi();

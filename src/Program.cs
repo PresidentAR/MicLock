@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization.Json;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -162,14 +164,44 @@ namespace MicLock
 
                 var s = new AppSettings
                 {
-                    SoftwareBoostDb = 15.0f,
-                    SoftLimiterEnabled = false,
                     LockHardwareAgc = true,
                     TargetHardwareAgcEnabled = false
                 };
-                bool settingsOk = Math.Abs(s.SoftwareBoostDb - 15.0f) < 0.01f && !s.SoftLimiterEnabled && s.LockHardwareAgc && !s.TargetHardwareAgcEnabled;
+                s.SetSoftwareBoost("{0.0.1.00000000}.{11111111-1111-1111-1111-111111111111}", 15.0f, false);
+                s.SetSoftwareBoost("{0.0.1.00000000}.{22222222-2222-2222-2222-222222222222}", 6.0f, true);
+                var ser = new DataContractJsonSerializer(typeof(AppSettings));
+                AppSettings roundTripped;
+                using (var ms = new MemoryStream())
+                {
+                    ser.WriteObject(ms, s);
+                    ms.Position = 0;
+                    roundTripped = ser.ReadObject(ms) as AppSettings;
+                }
+                AppSettings legacyV10;
+                using (var msLegacy = new MemoryStream(Encoding.UTF8.GetBytes("{\"DeviceId\":\"\",\"TargetVolumePercent\":90}")))
+                {
+                    legacyV10 = ser.ReadObject(msLegacy) as AppSettings;
+                }
+                float db1 = -1f, db2 = -1f; bool lim1 = true, lim2 = false;
+                if (roundTripped != null)
+                {
+                    roundTripped.GetSoftwareBoost("{0.0.1.00000000}.{11111111-1111-1111-1111-111111111111}", out db1, out lim1);
+                    roundTripped.GetSoftwareBoost("{0.0.1.00000000}.{22222222-2222-2222-2222-222222222222}", out db2, out lim2);
+                }
+                bool settingsOk = roundTripped != null &&
+                                  Math.Abs(db1 - 15.0f) < 0.01f && !lim1 &&
+                                  Math.Abs(db2 - 6.0f) < 0.01f && lim2 &&
+                                  roundTripped.LockHardwareAgc && !roundTripped.TargetHardwareAgcEnabled &&
+                                  legacyV10 != null && legacyV10.TargetVolumePercent == 90 &&
+                                  legacyV10.SoftLimiterEnabled && legacyV10.EndpointBoosts != null;
                 Console.WriteLine("SETTINGS_ROUNDTRIP_TEST=" + (settingsOk ? "PASS" : "FAIL"));
                 if (!settingsOk) return 4;
+
+                bool rawGuidOk = string.Equals(ApoManager.RawProcessingModeGuid, "{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}", StringComparison.OrdinalIgnoreCase);
+                bool dllPathSafe = ApoManager.InstalledDllPath.StartsWith(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase);
+                Console.WriteLine("APO_SECURITY_AND_RAW_GUID_TEST=" + (rawGuidOk && dllPathSafe ? "PASS" : "FAIL"));
+                if (!rawGuidOk || !dllPathSafe) return 7;
 
                 Console.WriteLine("HW_AGC_AVAILABLE=" + audio.HardwareAgcAvailable);
                 Console.WriteLine("ENHANCEMENTS_ENABLED=" + audio.AreAudioEnhancementsEnabled());
@@ -253,8 +285,9 @@ namespace MicLock
             }
 
             bool probeOk = LiveMicMeter.ProbeCaptureOpensCleanly(null, 200);
-            bool ok = samples >= 5 && inRange && probeOk;
-            Console.WriteLine("METER_SAMPLES=" + samples + " MAX_DB=" + maxDb.ToString("0.0") + " PROBE=" + probeOk);
+            bool bogusRejected = !LiveMicMeter.ProbeCaptureOpensCleanly("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", 50);
+            bool ok = samples >= 5 && inRange && probeOk && bogusRejected;
+            Console.WriteLine("METER_SAMPLES=" + samples + " MAX_DB=" + maxDb.ToString("0.0") + " PROBE=" + probeOk + " BOGUS_REJECTED=" + bogusRejected);
             Console.WriteLine("METER_TEST=" + (ok ? "PASS" : "FAIL"));
             return ok ? 0 : 5;
         }

@@ -333,23 +333,36 @@ namespace MicLockSetup
             bool hasApo = false;
             try
             {
-                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\MicLock\Backups", false))
-                    hasApo = (key != null && key.GetSubKeyNames().Length > 0);
+                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\MicLock", false))
+                    if (key != null) hasApo = true;
+                if (!hasApo)
+                {
+                    using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Classes\CLSID\{B6E3A41F-9D2C-4E8B-8C71-5A3F19D2E401}", false))
+                        if (key != null) hasApo = true;
+                }
+                if (!hasApo)
+                {
+                    string pfDll = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MicLock", "MicLockApo.dll");
+                    string pdDll = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MicLock", "MicLockApo.dll");
+                    hasApo = File.Exists(pfDll) || File.Exists(pdDll);
+                }
             }
             catch { }
 
             if (!hasApo) return;
             try
             {
-                var p = Process.Start(new ProcessStartInfo
+                using (var p = Process.Start(new ProcessStartInfo
                 {
                     FileName = appExePath,
                     Arguments = "--apo-cleanup",
                     Verb = "runas",
                     UseShellExecute = true,
                     WindowStyle = ProcessWindowStyle.Hidden
-                });
-                if (p != null) p.WaitForExit(15000);
+                }))
+                {
+                    if (p != null) p.WaitForExit();
+                }
             }
             catch { }
         }

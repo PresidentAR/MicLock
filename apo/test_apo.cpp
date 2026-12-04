@@ -224,25 +224,41 @@ int main() {
     IAudioMediaType* supported = nullptr;
     CHECK(apo->IsInputFormatSupported(nullptr, fmt, &supported) == S_OK && supported != nullptr, "IsInputFormatSupported failed");
     supported->Release();
+    supported = nullptr;
+    CHECK(apo->IsOutputFormatSupported(fmt, fmt, &supported) == S_OK && supported != nullptr, "IsOutputFormatSupported failed");
+    supported->Release();
+
+    // Double-initialize must return APOERR_ALREADY_INITIALIZED (0x887D0001)
+    CHECK(apo->Initialize(0, nullptr) == S_OK, "Initial Initialize failed");
+    CHECK(apo->Initialize(0, nullptr) == static_cast<HRESULT>(0x887D0001), "Double Initialize must return APOERR_ALREADY_INITIALIZED");
 
     constexpr UINT32 kFrames = 480;
     float buf[kFrames * 2]{};
+    float outBuf[kFrames * 2]{};
     APO_CONNECTION_DESCRIPTOR inDesc{0, reinterpret_cast<UINT_PTR>(buf), kFrames, fmt, 0x41504F43};
     APO_CONNECTION_DESCRIPTOR outDesc{0, reinterpret_cast<UINT_PTR>(buf), kFrames, fmt, 0x41504F43};
     APO_CONNECTION_DESCRIPTOR* pInDesc = &inDesc;
     APO_CONNECTION_DESCRIPTOR* pOutDesc = &outDesc;
     CHECK(SUCCEEDED(cfg->LockForProcess(1, &pInDesc, 1, &pOutDesc)), "LockForProcess failed");
 
+    UINT32 chCount = 0;
+    CHECK(SUCCEEDED(apo->GetInputChannelCount(&chCount)) && chCount == 2, "GetInputChannelCount failed");
+
     APO_CONNECTION_PROPERTY inProp{reinterpret_cast<UINT_PTR>(buf), kFrames, BUFFER_VALID, 0x41504F50};
     APO_CONNECTION_PROPERTY outProp{reinterpret_cast<UINT_PTR>(buf), kFrames, BUFFER_VALID, 0x41504F50};
     APO_CONNECTION_PROPERTY* pInProp = &inProp;
     APO_CONNECTION_PROPERTY* pOutProp = &outProp;
 
-    // 3. 0 dB bit-exact passthrough
+    // 3. 0 dB bit-exact passthrough (in-place and out-of-place)
     testConfigure(apo, 0.0f, 1);
     for (UINT32 i = 0; i < kFrames * 2; ++i) buf[i] = 0.12345f;
     rt->APOProcess(1, &pInProp, 1, &pOutProp);
     CHECK(buf[0] == 0.12345f && buf[959] == 0.12345f, "0 dB passthrough not bit-exact");
+
+    outProp.pBuffer = reinterpret_cast<UINT_PTR>(outBuf);
+    rt->APOProcess(1, &pInProp, 1, &pOutProp);
+    CHECK(outBuf[0] == 0.12345f && outBuf[959] == 0.12345f, "0 dB out-of-place passthrough failed");
+    outProp.pBuffer = reinterpret_cast<UINT_PTR>(buf);
 
     // 4. +12.0 dB linear gain (~3.98107x)
     testConfigure(apo, 12.0f, 1);
@@ -250,19 +266,29 @@ int main() {
     rt->APOProcess(1, &pInProp, 1, &pOutProp);
     CHECK(std::fabs(buf[0] - 0.398107f) < 0.001f, "+12 dB gain mismatch");
 
-    // 5. +30.0 dB with soft limiter bounds high amplitude smoothly within [-1, 1]
+    // 5. +30.0 dB with soft limiter vs hard clip (softLimiter = 0)
     testConfigure(apo, 30.0f, 1);
     for (UINT32 i = 0; i < kFrames * 2; ++i) buf[i] = (i % 2 == 0) ? 0.5f : -0.5f;
     rt->APOProcess(1, &pInProp, 1, &pOutProp);
     CHECK(buf[0] > 0.85f && buf[0] < 1.0f, "+30 dB positive soft limiter out of expected range");
     CHECK(buf[1] < -0.85f && buf[1] > -1.0f, "+30 dB negative soft limiter out of expected range");
 
-    // 6. BUFFER_SILENT and 0-frame safety
+    testConfigure(apo, 30.0f, 0);
+    for (UINT32 i = 0; i < kFrames * 2; ++i) buf[i] = (i % 2 == 0) ? 0.5f : -0.5f;
+    rt->APOProcess(1, &pInProp, 1, &pOutProp);
+    CHECK(buf[0] == 1.0f && buf[1] == -1.0f, "Hard clip (softLimiter=0) must clamp to +/-1.0");
+
+    // 6. BUFFER_SILENT, BUFFER_INVALID, and 0-frame safety
     buf[0] = 0.25f;
     inProp.u32BufferFlags = BUFFER_SILENT;
     outProp.u32BufferFlags = BUFFER_VALID;
     rt->APOProcess(1, &pInProp, 1, &pOutProp);
     CHECK(outProp.u32BufferFlags == BUFFER_SILENT, "BUFFER_SILENT must propagate BUFFER_SILENT");
+
+    inProp.u32BufferFlags = BUFFER_INVALID;
+    outProp.u32BufferFlags = BUFFER_VALID;
+    rt->APOProcess(1, &pInProp, 1, &pOutProp);
+    CHECK(outProp.u32BufferFlags == BUFFER_INVALID, "BUFFER_INVALID must propagate BUFFER_INVALID");
 
     inProp.u32BufferFlags = BUFFER_VALID;
     inProp.u32ValidFrameCount = 0;
