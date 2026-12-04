@@ -36,7 +36,7 @@ static const IID IID_IAudioMediaType = {
     0x4E997F73, 0xB71F, 0x4798, {0x87, 0x3B, 0xED, 0x7D, 0xFC, 0xF1, 0x5B, 0x4D}
 };
 
-struct UNCOMPRESSEDAUDIOFORMAT {
+struct ApoUncompressedAudioFormat {
     GUID guidFormatType;
     UINT32 dwSamplesPerFrame;
     UINT32 dwBytesPerSampleContainer;
@@ -49,7 +49,7 @@ struct IAudioMediaType : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE IsCompressedFormat(BOOL* pfCompressed) = 0;
     virtual HRESULT STDMETHODCALLTYPE IsEqual(IAudioMediaType* pIAudioType, DWORD* pdwFlags) = 0;
     virtual const WAVEFORMATEX* STDMETHODCALLTYPE GetAudioFormat() = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(UNCOMPRESSEDAUDIOFORMAT* pFmt) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(ApoUncompressedAudioFormat* pFmt) = 0;
 };
 
 struct APO_REG_PROPERTIES {
@@ -114,7 +114,7 @@ typedef HRESULT(__stdcall* PFN_DllGetClassObject)(REFCLSID, REFIID, LPVOID*);
 class FakeFloatMediaType final : public IAudioMediaType {
     LONG _refs = 1;
     WAVEFORMATEXTENSIBLE _wfx{};
-    UNCOMPRESSEDAUDIOFORMAT _uncomp{};
+    ApoUncompressedAudioFormat _uncomp{};
 public:
     FakeFloatMediaType(UINT32 channels, FLOAT sampleRate) {
         _wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
@@ -159,7 +159,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE IsEqual(IAudioMediaType* pOther, DWORD* pdwFlags) override {
         if (!pOther || !pdwFlags) return E_POINTER;
-        UNCOMPRESSEDAUDIOFORMAT o{};
+        ApoUncompressedAudioFormat o{};
         pOther->GetUncompressedAudioFormat(&o);
         *pdwFlags = (o.dwSamplesPerFrame == _uncomp.dwSamplesPerFrame &&
                      o.fFramesPerSecond == _uncomp.fFramesPerSecond &&
@@ -167,7 +167,7 @@ public:
         return (*pdwFlags == 0) ? S_OK : S_FALSE;
     }
     const WAVEFORMATEX* STDMETHODCALLTYPE GetAudioFormat() override { return &_wfx.Format; }
-    HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(UNCOMPRESSEDAUDIOFORMAT* pFmt) override {
+    HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(ApoUncompressedAudioFormat* pFmt) override {
         if (!pFmt) return E_POINTER;
         *pFmt = _uncomp;
         return S_OK;
@@ -215,6 +215,7 @@ int main() {
     APO_REG_PROPERTIES* props = nullptr;
     CHECK(SUCCEEDED(apo->GetRegistrationProperties(&props)) && props != nullptr, "GetRegistrationProperties failed");
     CHECK(props->u32NumAPOInterfaces == 5, "Expected 5 APO interfaces");
+    CHECK(props->u32MajorVersion == 2 && props->u32MinorVersion == 0, "Expected APO version 2.0");
     CoTaskMemFree(props);
 
     HNSTIME lat = 999;

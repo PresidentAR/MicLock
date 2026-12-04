@@ -50,7 +50,7 @@ constexpr UINT32 APO_FLAG_BITSPERSAMPLE_MUST_MATCH = 0x00000008;
 
 constexpr wchar_t kStateRootPath[] = L"SOFTWARE\\MicLock\\State";
 
-struct UNCOMPRESSEDAUDIOFORMAT {
+struct ApoUncompressedAudioFormat {
     GUID guidFormatType;
     UINT32 dwSamplesPerFrame;
     UINT32 dwBytesPerSampleContainer;
@@ -63,7 +63,7 @@ struct IAudioMediaType : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE IsCompressedFormat(BOOL* pfCompressed) = 0;
     virtual HRESULT STDMETHODCALLTYPE IsEqual(IAudioMediaType* pIAudioType, DWORD* pdwFlags) = 0;
     virtual const WAVEFORMATEX* STDMETHODCALLTYPE GetAudioFormat() = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(UNCOMPRESSEDAUDIOFORMAT* pFmt) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(ApoUncompressedAudioFormat* pFmt) = 0;
 };
 
 struct APO_REG_PROPERTIES {
@@ -162,11 +162,11 @@ void ExtractEndpointGuidInternal(const wchar_t* rawId, wchar_t* outBuf, int outC
     outBuf[outCap - 1] = L'\0';
 }
 
-bool IsSupportedFloatFormat(IAudioMediaType* mediaType, UNCOMPRESSEDAUDIOFORMAT* outFmt) {
+bool IsSupportedFloatFormat(IAudioMediaType* mediaType, ApoUncompressedAudioFormat* outFmt) {
     if (!mediaType) return false;
     BOOL compressed = TRUE;
     if (FAILED(mediaType->IsCompressedFormat(&compressed)) || compressed) return false;
-    UNCOMPRESSEDAUDIOFORMAT fmt{};
+    ApoUncompressedAudioFormat fmt{};
     if (FAILED(mediaType->GetUncompressedAudioFormat(&fmt))) return false;
     if (!IsEqualGUID(fmt.guidFormatType, kSubtypeIeeeFloat)) return false;
     if (fmt.dwBytesPerSampleContainer != 4 || fmt.dwValidBitsPerSample != 32) return false;
@@ -359,8 +359,8 @@ public:
                        APO_FLAG_BITSPERSAMPLE_MUST_MATCH;
         wcsncpy(props->szFriendlyName, L"MicLock Software Boost APO", 255);
         wcsncpy(props->szCopyrightInfo, L"Copyright (c) 2026 President_AR", 255);
-        props->u32MajorVersion = 1;
-        props->u32MinorVersion = 1;
+        props->u32MajorVersion = 2;
+        props->u32MinorVersion = 0;
         props->u32MinInputConnections = 1;
         props->u32MaxInputConnections = 1;
         props->u32MinOutputConnections = 1;
@@ -424,12 +424,12 @@ public:
         if (!pRequested || !ppSupported) return E_POINTER;
         *ppSupported = nullptr;
 
-        UNCOMPRESSEDAUDIOFORMAT req{};
+        ApoUncompressedAudioFormat req{};
         if (!IsSupportedFloatFormat(pRequested, &req))
             return APOERR_FORMAT_NOT_SUPPORTED;
 
         if (pOpposite) {
-            UNCOMPRESSEDAUDIOFORMAT opp{};
+            ApoUncompressedAudioFormat opp{};
             if (!IsSupportedFloatFormat(pOpposite, &opp))
                 return APOERR_FORMAT_NOT_SUPPORTED;
             if (opp.dwSamplesPerFrame != req.dwSamplesPerFrame || opp.fFramesPerSecond != req.fFramesPerSecond)
@@ -461,8 +461,8 @@ public:
         if (!ppInputConnections || !ppOutputConnections || !ppInputConnections[0] || !ppOutputConnections[0])
             return E_POINTER;
 
-        UNCOMPRESSEDAUDIOFORMAT inFmt{};
-        UNCOMPRESSEDAUDIOFORMAT outFmt{};
+        ApoUncompressedAudioFormat inFmt{};
+        ApoUncompressedAudioFormat outFmt{};
         if (!IsSupportedFloatFormat(ppInputConnections[0]->pFormat, &inFmt) ||
             !IsSupportedFloatFormat(ppOutputConnections[0]->pFormat, &outFmt))
             return APOERR_FORMAT_NOT_SUPPORTED;

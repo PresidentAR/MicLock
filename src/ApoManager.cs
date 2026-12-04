@@ -677,8 +677,8 @@ namespace MicLock
             {
                 apoKey.SetValue("FriendlyName", "MicLock Software Boost APO", RegistryValueKind.String);
                 apoKey.SetValue("Copyright", "Copyright (c) 2026 President_AR", RegistryValueKind.String);
-                apoKey.SetValue("MajorVersion", 1, RegistryValueKind.DWord);
-                apoKey.SetValue("MinorVersion", 1, RegistryValueKind.DWord);
+                apoKey.SetValue("MajorVersion", 2, RegistryValueKind.DWord);
+                apoKey.SetValue("MinorVersion", 0, RegistryValueKind.DWord);
                 apoKey.SetValue("Flags", 0x0000000F, RegistryValueKind.DWord);
                 apoKey.SetValue("MinInputConnections", 1, RegistryValueKind.DWord);
                 apoKey.SetValue("MaxInputConnections", 1, RegistryValueKind.DWord);
