@@ -1,0 +1,345 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace MicLock
+{
+    public sealed class LiveMicMeter : IDisposable
+    {
+        public sealed class MicLevelSample
+        {
+            public float LevelDb { get; set; }
+            public float PeakHoldDb { get; set; }
+            public bool IsClipping { get; set; }
+        }
+
+        private const int ECapture = 1;
+        private const int ERoleConsole = 0;
+        private const int ClsCtxAll = 23;
+        private const int AudClntShareModeShared = 0;
+        private const uint AudClntBufferFlagsSilent = 0x2;
+        private const ushort WaveFormatPcm = 1;
+        private const ushort WaveFormatIeeeFloat = 3;
+        private const ushort WaveFormatExtensible = 0xFFFE;
+        private const float FloorDb = -60.0f;
+
+        private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+        private static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+        private static readonly Guid SubtypeIeeeFloat = new Guid("00000003-0000-0010-8000-00AA00389B71");
+
+        private readonly object _stateLock = new object();
+        private Thread _workerThread;
+        private ManualResetEventSlim _stopEvent;
+        private volatile bool _running;
+        private bool _disposed;
+
+        public bool IsRunning { get { return _running; } }
+        public event Action<MicLevelSample> SampleAvailable;
+
+        public bool Start(string deviceIdOrNullForDefault)
+        {
+            lock (_stateLock)
+            {
+                if (_disposed) return false;
+                StopInternal();
+
+                var ready = new ManualResetEventSlim(false);
+                bool startedOk = false;
+                _stopEvent = new ManualResetEventSlim(false);
+                var stopSignal = _stopEvent;
+
+                _workerThread = new Thread(delegate()
+                {
+                    CaptureLoop(deviceIdOrNullForDefault, stopSignal, ready, out startedOk);
+                })
+                {
+                    IsBackground = true,
+                    Name = "MicLockLiveMeter"
+                };
+                _workerThread.SetApartmentState(ApartmentState.MTA);
+                _workerThread.Start();
+
+                ready.Wait(3000);
+                ready.Dispose();
+
+                if (!startedOk)
+                {
+                    StopInternal();
+                    return false;
+                }
+
+                _running = true;
+                return true;
+            }
+        }
+
+        public void Stop()
+        {
+            lock (_stateLock)
+            {
+                StopInternal();
+            }
+        }
+
+        public static bool ProbeCaptureOpensCleanly(string deviceIdOrNullForDefault, int durationMs)
+        {
+            using (var meter = new LiveMicMeter())
+            {
+                if (!meter.Start(deviceIdOrNullForDefault))
+                    return false;
+                Thread.Sleep(Math.Max(50, durationMs));
+                meter.Stop();
+                return true;
+            }
+        }
+
+        private void StopInternal()
+        {
+            _running = false;
+            if (_stopEvent != null)
+            {
+                try { _stopEvent.Set(); } catch { }
+            }
+            if (_workerThread != null)
+            {
+                try { _workerThread.Join(2000); } catch { }
+                _workerThread = null;
+            }
+            if (_stopEvent != null)
+            {
+                _stopEvent.Dispose();
+                _stopEvent = null;
+            }
+        }
+
+        private void CaptureLoop(string deviceId, ManualResetEventSlim stopEvent, ManualResetEventSlim readyEvent, out bool startedOk)
+        {
+            startedOk = false;
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            IAudioClient client = null;
+            IAudioCaptureClient capture = null;
+            IntPtr mixFormatPtr = IntPtr.Zero;
+            bool signaledReady = false;
+
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                int hr = string.IsNullOrWhiteSpace(deviceId)
+                    ? enumerator.GetDefaultAudioEndpoint(ECapture, ERoleConsole, out device)
+                    : enumerator.GetDevice(deviceId, out device);
+                if (hr != 0 || device == null)
+                    hr = enumerator.GetDefaultAudioEndpoint(ECapture, ERoleConsole, out device);
+                if (hr != 0 || device == null) return;
+
+                object clientObj;
+                Guid iidClient = IID_IAudioClient;
+                if (device.Activate(ref iidClient, ClsCtxAll, IntPtr.Zero, out clientObj) != 0 || clientObj == null)
+                    return;
+                client = (IAudioClient)clientObj;
+
+                if (client.GetMixFormat(out mixFormatPtr) != 0 || mixFormatPtr == IntPtr.Zero)
+                    return;
+
+                ushort formatTag = (ushort)Marshal.ReadInt16(mixFormatPtr, 0);
+                ushort channels = (ushort)Marshal.ReadInt16(mixFormatPtr, 2);
+                ushort bitsPerSample = (ushort)Marshal.ReadInt16(mixFormatPtr, 14);
+                ushort cbSize = (ushort)Marshal.ReadInt16(mixFormatPtr, 16);
+
+                bool isFloat = (formatTag == WaveFormatIeeeFloat && bitsPerSample == 32);
+                bool isPcm16 = (formatTag == WaveFormatPcm && bitsPerSample == 16);
+                if (formatTag == WaveFormatExtensible && cbSize >= 22)
+                {
+                    byte[] guidBytes = new byte[16];
+                    Marshal.Copy(IntPtr.Add(mixFormatPtr, 24), guidBytes, 0, 16);
+                    var subFormat = new Guid(guidBytes);
+                    isFloat = (subFormat == SubtypeIeeeFloat && bitsPerSample == 32);
+                    isPcm16 = (!isFloat && bitsPerSample == 16);
+                }
+                if (channels == 0 || (!isFloat && !isPcm16))
+                    return;
+
+                // 100ms shared-mode capture buffer in 100-nanosecond units
+                const long bufferDuration100Ns = 1000000;
+                if (client.Initialize(AudClntShareModeShared, 0, bufferDuration100Ns, 0, mixFormatPtr, IntPtr.Zero) != 0)
+                    return;
+
+                object capObj;
+                Guid iidCapture = IID_IAudioCaptureClient;
+                if (client.GetService(ref iidCapture, out capObj) != 0 || capObj == null)
+                    return;
+                capture = (IAudioCaptureClient)capObj;
+
+                if (client.Start() != 0)
+                    return;
+
+                startedOk = true;
+                readyEvent.Set();
+                signaledReady = true;
+
+                float[] floatScratch = new float[2048];
+                short[] pcmScratch = new short[2048];
+                float smoothedDb = FloorDb;
+                float peakHoldDb = FloorDb;
+                long peakHoldTicks = 0;
+                long clipHoldTicks = 0;
+
+                while (!stopEvent.Wait(25))
+                {
+                    float blockPeak = 0f;
+                    uint nextPacketFrames;
+                    while (capture.GetNextPacketSize(out nextPacketFrames) == 0 && nextPacketFrames > 0)
+                    {
+                        IntPtr dataPtr;
+                        uint framesRead;
+                        uint flags;
+                        ulong devPos, qpcPos;
+                        if (capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos) != 0)
+                            break;
+
+                        try
+                        {
+                            if (framesRead > 0 && (flags & AudClntBufferFlagsSilent) == 0 && dataPtr != IntPtr.Zero)
+                            {
+                                int totalSamples = (int)(framesRead * channels);
+                                if (isFloat)
+                                {
+                                    if (floatScratch.Length < totalSamples)
+                                        floatScratch = new float[totalSamples];
+                                    Marshal.Copy(dataPtr, floatScratch, 0, totalSamples);
+                                    for (int i = 0; i < totalSamples; i++)
+                                    {
+                                        float a = Math.Abs(floatScratch[i]);
+                                        if (a > blockPeak) blockPeak = a;
+                                    }
+                                }
+                                else if (isPcm16)
+                                {
+                                    if (pcmScratch.Length < totalSamples)
+                                        pcmScratch = new short[totalSamples];
+                                    Marshal.Copy(dataPtr, pcmScratch, 0, totalSamples);
+                                    for (int i = 0; i < totalSamples; i++)
+                                    {
+                                        float a = Math.Abs(pcmScratch[i] / 32768f);
+                                        if (a > blockPeak) blockPeak = a;
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            capture.ReleaseBuffer(framesRead);
+                        }
+                    }
+
+                    float rawDb = blockPeak > 0.001f ? (float)(20.0 * Math.Log10(blockPeak)) : FloorDb;
+                    if (rawDb < FloorDb) rawDb = FloorDb;
+                    if (rawDb > 0f) rawDb = 0f;
+
+                    smoothedDb = rawDb >= smoothedDb ? rawDb : Math.Max(FloorDb, smoothedDb - 2.2f);
+
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    if (rawDb >= peakHoldDb || (nowTicks - peakHoldTicks) > TimeSpan.TicksPerMillisecond * 1500)
+                    {
+                        peakHoldDb = rawDb;
+                        peakHoldTicks = nowTicks;
+                    }
+
+                    if (rawDb >= -0.5f)
+                        clipHoldTicks = nowTicks;
+                    bool isClipping = (nowTicks - clipHoldTicks) < TimeSpan.TicksPerMillisecond * 1200;
+
+                    var handler = SampleAvailable;
+                    if (handler != null)
+                    {
+                        handler(new MicLevelSample
+                        {
+                            LevelDb = smoothedDb,
+                            PeakHoldDb = peakHoldDb,
+                            IsClipping = isClipping
+                        });
+                    }
+                }
+
+                try { client.Stop(); } catch { }
+            }
+            catch
+            {
+                // Device disconnected or audio service restarted
+            }
+            finally
+            {
+                if (!signaledReady)
+                {
+                    try { readyEvent.Set(); } catch { }
+                }
+                if (mixFormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixFormatPtr);
+                ReleaseCom(ref capture);
+                ReleaseCom(ref client);
+                ReleaseCom(ref device);
+                ReleaseCom(ref enumerator);
+            }
+        }
+
+        private static void ReleaseCom<T>(ref T comObj) where T : class
+        {
+            if (comObj != null)
+            {
+                try { Marshal.ReleaseComObject(comObj); } catch { }
+                comObj = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_stateLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                StopInternal();
+            }
+        }
+
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumerator { }
+
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
+        }
+
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+        }
+
+        [Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr audioSessionGuid);
+            [PreserveSig] int GetBufferSize(out uint pNumBufferFrames);
+            [PreserveSig] int GetStreamLatency(out long phnsLatency);
+            [PreserveSig] int GetCurrentPadding(out uint pNumPaddingFrames);
+            [PreserveSig] int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            [PreserveSig] int GetMixFormat(out IntPtr ppDeviceFormat);
+            [PreserveSig] int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            [PreserveSig] int Start();
+            [PreserveSig] int Stop();
+            [PreserveSig] int Reset();
+            [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+            [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        }
+
+        [Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioCaptureClient
+        {
+            [PreserveSig] int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+            [PreserveSig] int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+    }
+}

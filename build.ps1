@@ -26,13 +26,7 @@ if (-not (Test-Path $csc)) {
     throw "C# compiler not found at $csc"
 }
 
-$appSources = @(
-    (Join-Path $Root "src\AssemblyInfo.cs"),
-    (Join-Path $Root "src\CoreAudio.cs"),
-    (Join-Path $Root "src\AppSettings.cs"),
-    (Join-Path $Root "src\MainForm.cs"),
-    (Join-Path $Root "src\Program.cs")
-)
+$appSources = Get-ChildItem (Join-Path $Root "src") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
 
 $appArgs = @(
     "/nologo",

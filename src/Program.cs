@@ -23,6 +23,7 @@ namespace MicLock
 
             bool startMinimized = false;
             bool runSelfTest = false;
+            bool runMeterTest = false;
 
             if (args != null)
             {
@@ -32,11 +33,15 @@ namespace MicLock
                         startMinimized = true;
                     else if (string.Equals(arg, "--self-test", StringComparison.OrdinalIgnoreCase))
                         runSelfTest = true;
+                    else if (string.Equals(arg, "--meter-test", StringComparison.OrdinalIgnoreCase))
+                        runMeterTest = true;
                 }
             }
 
             if (runSelfTest)
                 return RunSelfTest();
+            if (runMeterTest)
+                return RunMeterTest();
 
             bool createdNew;
             using (var mutex = new Mutex(true, MutexName, out createdNew))
@@ -147,6 +152,54 @@ namespace MicLock
 
                 return 0;
             }
+        }
+
+        private static int RunMeterTest()
+        {
+            try { AttachConsole(-1); } catch { }
+            int samples = 0;
+            float maxDb = -60f;
+            bool inRange = true;
+
+            using (var meter = new LiveMicMeter())
+            {
+                meter.SampleAvailable += delegate(LiveMicMeter.MicLevelSample sample)
+                {
+                    Interlocked.Increment(ref samples);
+                    if (sample.LevelDb < -60.1f || sample.LevelDb > 0.1f)
+                        inRange = false;
+                    if (sample.LevelDb > maxDb)
+                        maxDb = sample.LevelDb;
+                };
+
+                if (!meter.Start(null))
+                {
+                    Console.WriteLine("METER_TEST=FAIL (Start returned false)");
+                    return 2;
+                }
+
+                Thread.Sleep(700);
+                meter.Stop();
+                if (meter.IsRunning)
+                {
+                    Console.WriteLine("METER_TEST=FAIL (Still running after Stop)");
+                    return 3;
+                }
+
+                if (!meter.Start(null))
+                {
+                    Console.WriteLine("METER_TEST=FAIL (Restart failed)");
+                    return 4;
+                }
+                Thread.Sleep(250);
+                meter.Stop();
+            }
+
+            bool probeOk = LiveMicMeter.ProbeCaptureOpensCleanly(null, 200);
+            bool ok = samples >= 5 && inRange && probeOk;
+            Console.WriteLine("METER_SAMPLES=" + samples + " MAX_DB=" + maxDb.ToString("0.0") + " PROBE=" + probeOk);
+            Console.WriteLine("METER_TEST=" + (ok ? "PASS" : "FAIL"));
+            return ok ? 0 : 5;
         }
     }
 }
