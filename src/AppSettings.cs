@@ -20,8 +20,23 @@ namespace MicLock
         [DataMember] public bool LockVolumeEnabled { get; set; }
         [DataMember] public bool LockBoostEnabled { get; set; }
         [DataMember] public bool StartWithWindows { get; set; }
+        [DataMember] public float SoftwareBoostDb { get; set; }
+        [DataMember] public bool SoftLimiterEnabled { get; set; }
+        [DataMember] public bool LockHardwareAgc { get; set; }
+        [DataMember] public bool TargetHardwareAgcEnabled { get; set; }
 
         public AppSettings()
+        {
+            ApplyDefaults();
+        }
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            ApplyDefaults();
+        }
+
+        private void ApplyDefaults()
         {
             DeviceId = string.Empty; // Empty = Default Recording Device
             TargetVolumePercent = 100;
@@ -30,6 +45,26 @@ namespace MicLock
             LockVolumeEnabled = true;
             LockBoostEnabled = true;
             StartWithWindows = true;
+            SoftwareBoostDb = 0f;
+            SoftLimiterEnabled = true;
+            LockHardwareAgc = false;
+            TargetHardwareAgcEnabled = false;
+        }
+
+        public static string ExtractEndpointGuid(string deviceId)
+        {
+            if (!string.IsNullOrWhiteSpace(deviceId))
+            {
+                int sep = deviceId.IndexOf("}.{", StringComparison.Ordinal);
+                int start = sep >= 0 ? sep + 2 : deviceId.IndexOf('{');
+                if (start >= 0)
+                {
+                    int end = deviceId.IndexOf('}', start);
+                    if (end > start)
+                        return deviceId.Substring(start, end - start + 1).ToLowerInvariant();
+                }
+            }
+            return "default";
         }
 
         public static string SettingsDirectory
@@ -59,6 +94,7 @@ namespace MicLock
                         if (loaded != null)
                         {
                             loaded.TargetVolumePercent = Math.Max(0, Math.Min(100, loaded.TargetVolumePercent));
+                            loaded.SoftwareBoostDb = Math.Max(0f, Math.Min(30f, loaded.SoftwareBoostDb));
                             return loaded;
                         }
                     }

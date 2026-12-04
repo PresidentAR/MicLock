@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace MicLock
 {
@@ -38,6 +39,7 @@ namespace MicLock
         private static readonly Guid IID_IDeviceTopology = new Guid("2A07407E-6497-4A18-9787-32F79BD0D98F");
         private static readonly Guid IID_IPart = new Guid("AE2DE0E4-5BCA-4F2D-AA46-5D13F8FDB3A9");
         private static readonly Guid IID_IAudioVolumeLevel = new Guid("7FB7B48F-531D-44A2-BCB3-5AD5A134B3DC");
+        private static readonly Guid IID_IAudioAutoGainControl = new Guid("85401FD4-6DE4-4B9D-9869-2D6753A82F3C");
 
         private static readonly PropertyKey PKEY_Device_FriendlyName = new PropertyKey(
             new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
@@ -50,8 +52,11 @@ namespace MicLock
         private IAudioEndpointVolume _endpointVolume;
         private IAudioVolumeLevel _boostVolume;
         private IPart _boostPart;
+        private IAudioAutoGainControl _agcControl;
+        private IPart _agcPart;
         private EndpointVolumeCallback _volumeCallback;
-        private BoostControlCallback _boostCallback;
+        private ControlChangeCallback _boostCallback;
+        private ControlChangeCallback _agcCallback;
         private DeviceNotificationClient _deviceNotificationClient;
 
         private readonly object _comLock = new object();
@@ -61,9 +66,11 @@ namespace MicLock
         public string ActiveDeviceId { get { return _attachedDeviceId; } }
         public string ActiveDeviceName { get; private set; }
         public BoostInfo CurrentBoostInfo { get; private set; }
+        public bool HardwareAgcAvailable { get { return _agcControl != null; } }
 
         public event Action<int, bool, bool> ExternalVolumeChanged;
         public event Action<float, bool> ExternalBoostChanged;
+        public event Action<bool, bool> ExternalAgcChanged;
         public event Action DefaultDeviceChanged;
 
         // COM callbacks registered from an STA thread deadlock during UnregisterControlChange*
@@ -254,6 +261,20 @@ namespace MicLock
             });
         }
 
+        private void OnAgcNotification(Guid eventContext)
+        {
+            if (_disposed) return;
+            bool isFromSelf = (eventContext == _appEventContext);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                if (_disposed) return;
+                bool enabled = GetHardwareAgcEnabled();
+                var handler = ExternalAgcChanged;
+                if (handler != null)
+                    handler(enabled, isFromSelf);
+            });
+        }
+
         public int GetVolumePercent()
         {
             return RunInMta(delegate
@@ -370,7 +391,72 @@ namespace MicLock
             return hr == 0;
         }
 
+        public bool GetHardwareAgcEnabled()
+        {
+            return RunInMta(delegate
+            {
+                lock (_comLock)
+                {
+                    return GetHardwareAgcEnabledInternal();
+                }
+            });
+        }
+
+        private bool GetHardwareAgcEnabledInternal()
+        {
+            if (_disposed || _agcControl == null) return false;
+            bool enabled;
+            return _agcControl.GetEnabled(out enabled) == 0 && enabled;
+        }
+
+        public bool SetHardwareAgcEnabled(bool enabled)
+        {
+            return RunInMta(delegate
+            {
+                lock (_comLock)
+                {
+                    return SetHardwareAgcEnabledInternal(enabled);
+                }
+            });
+        }
+
+        private bool SetHardwareAgcEnabledInternal(bool enabled)
+        {
+            if (_disposed || _agcControl == null) return false;
+            Guid ctx = _appEventContext;
+            return _agcControl.SetEnabled(enabled, ref ctx) == 0;
+        }
+
+        public bool AreAudioEnhancementsEnabled()
+        {
+            string endpointGuid = AppSettings.ExtractEndpointGuid(_attachedDeviceId);
+            if (string.Equals(endpointGuid, "default", StringComparison.Ordinal))
+                return true;
+
+            try
+            {
+                string fxPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\" + endpointGuid + @"\FxProperties";
+                using (var key = Registry.LocalMachine.OpenSubKey(fxPath, false))
+                {
+                    if (key == null) return true;
+                    object val = key.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5");
+                    if (val is int)
+                        return ((int)val) == 0;
+                }
+            }
+            catch { }
+            return true;
+        }
+
         public bool EnforceTargets(bool lockVolume, int targetVolumePercent, bool lockBoost, bool hasTargetBoost, float targetBoostDb)
+        {
+            return EnforceTargets(lockVolume, targetVolumePercent, lockBoost, hasTargetBoost, targetBoostDb, false, false);
+        }
+
+        public bool EnforceTargets(
+            bool lockVolume, int targetVolumePercent,
+            bool lockBoost, bool hasTargetBoost, float targetBoostDb,
+            bool lockAgc, bool targetAgcEnabled)
         {
             return RunInMta(delegate
             {
@@ -395,6 +481,16 @@ namespace MicLock
                         if (Math.Abs(curBoost - targetBoostDb) >= 0.5f)
                         {
                             SetBoostDbInternal(targetBoostDb);
+                            corrected = true;
+                        }
+                    }
+
+                    if (lockAgc && _agcControl != null)
+                    {
+                        bool curAgc = GetHardwareAgcEnabledInternal();
+                        if (curAgc != targetAgcEnabled)
+                        {
+                            SetHardwareAgcEnabledInternal(targetAgcEnabled);
                             corrected = true;
                         }
                     }
@@ -497,7 +593,7 @@ namespace MicLock
 
                                 try
                                 {
-                                    _boostCallback = new BoostControlCallback(OnBoostNotification);
+                                    _boostCallback = new ControlChangeCallback(OnBoostNotification);
                                     Guid iidVolLevel = IID_IAudioVolumeLevel;
                                     _boostPart.RegisterControlChangeCallback(ref iidVolLevel, _boostCallback);
                                 }
@@ -513,7 +609,8 @@ namespace MicLock
                                 if (cand != chosen)
                                 {
                                     if (cand.Volume != null) Marshal.ReleaseComObject(cand.Volume);
-                                    if (cand.Part != null) Marshal.ReleaseComObject(cand.Part);
+                                    if (cand.Part != null && !ReferenceEquals(cand.Part, _agcPart))
+                                        Marshal.ReleaseComObject(cand.Part);
                                 }
                             }
                         }
@@ -575,6 +672,24 @@ namespace MicLock
                     else
                     {
                         Marshal.ReleaseComObject(vl);
+                    }
+                }
+
+                if (_agcControl == null)
+                {
+                    object agcObj;
+                    Guid iidAgc = IID_IAudioAutoGainControl;
+                    if (part.Activate(ClsCtxAll, ref iidAgc, out agcObj) == 0 && agcObj != null)
+                    {
+                        _agcControl = (IAudioAutoGainControl)agcObj;
+                        _agcPart = part;
+                        keptInResults = true;
+                        try
+                        {
+                            _agcCallback = new ControlChangeCallback(OnAgcNotification);
+                            _agcPart.RegisterControlChangeCallback(ref iidAgc, _agcCallback);
+                        }
+                        catch { }
                     }
                 }
 
@@ -660,8 +775,18 @@ namespace MicLock
             }
             _boostCallback = null;
 
+            if (_agcPart != null && _agcCallback != null)
+            {
+                try { _agcPart.UnregisterControlChangeCallback(_agcCallback); } catch { }
+            }
+            _agcCallback = null;
+
             ReleaseCom(ref _boostVolume);
+            bool samePart = ReferenceEquals(_boostPart, _agcPart);
             ReleaseCom(ref _boostPart);
+            ReleaseCom(ref _agcControl);
+            if (samePart) _agcPart = null;
+            else ReleaseCom(ref _agcPart);
             ReleaseCom(ref _endpointVolume);
             ReleaseCom(ref _currentDevice);
 
@@ -890,6 +1015,13 @@ namespace MicLock
             [PreserveSig] int SetLevelAllChannels(float[] aLevelsDB, uint cChannels, ref Guid pguidEventContext);
         }
 
+        [Guid("85401FD4-6DE4-4B9D-9869-2D6753A82F3C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioAutoGainControl
+        {
+            [PreserveSig] int GetEnabled([MarshalAs(UnmanagedType.Bool)] out bool pbEnabled);
+            [PreserveSig] int SetEnabled([MarshalAs(UnmanagedType.Bool)] bool bEnable, ref Guid pguidEventContext);
+        }
+
         private sealed class EndpointVolumeCallback : IAudioEndpointVolumeCallback
         {
             private readonly Action<int, bool, Guid> _onNotify;
@@ -907,10 +1039,10 @@ namespace MicLock
             }
         }
 
-        private sealed class BoostControlCallback : IControlChangeNotify
+        private sealed class ControlChangeCallback : IControlChangeNotify
         {
             private readonly Action<Guid> _onNotify;
-            public BoostControlCallback(Action<Guid> onNotify) { _onNotify = onNotify; }
+            public ControlChangeCallback(Action<Guid> onNotify) { _onNotify = onNotify; }
 
             public int OnNotify(uint dwSenderProcessId, IntPtr pguidEventContext)
             {

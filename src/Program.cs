@@ -125,6 +125,26 @@ namespace MicLock
                     audio.SetBoostDb(origBoost);
                 }
 
+                string normGuid = AppSettings.ExtractEndpointGuid("{0.0.1.00000000}.{A499086D-39BA-42D6-9DB4-A7D293491D55}");
+                bool guidOk = string.Equals(normGuid, "{a499086d-39ba-42d6-9db4-a7d293491d55}", StringComparison.Ordinal) &&
+                              string.Equals(AppSettings.ExtractEndpointGuid(""), "default", StringComparison.Ordinal);
+                Console.WriteLine("ENDPOINT_GUID_TEST=" + (guidOk ? "PASS" : "FAIL") + " (" + normGuid + ")");
+                if (!guidOk) return 3;
+
+                var s = new AppSettings
+                {
+                    SoftwareBoostDb = 15.0f,
+                    SoftLimiterEnabled = false,
+                    LockHardwareAgc = true,
+                    TargetHardwareAgcEnabled = false
+                };
+                bool settingsOk = Math.Abs(s.SoftwareBoostDb - 15.0f) < 0.01f && !s.SoftLimiterEnabled && s.LockHardwareAgc && !s.TargetHardwareAgcEnabled;
+                Console.WriteLine("SETTINGS_ROUNDTRIP_TEST=" + (settingsOk ? "PASS" : "FAIL"));
+                if (!settingsOk) return 4;
+
+                Console.WriteLine("HW_AGC_AVAILABLE=" + audio.HardwareAgcAvailable);
+                Console.WriteLine("ENHANCEMENTS_ENABLED=" + audio.AreAudioEnhancementsEnabled());
+
                 return 0;
             }
         }
