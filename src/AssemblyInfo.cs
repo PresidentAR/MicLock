@@ -1,0 +1,16 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+[assembly: AssemblyTitle("MicLock")]
+[assembly: AssemblyDescription("Windows Microphone Level & Boost Locker")]
+[assembly: AssemblyConfiguration("Release")]
+[assembly: AssemblyCompany("President_AR")]
+[assembly: AssemblyProduct("MicLock")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 President_AR")]
+[assembly: AssemblyTrademark("")]
+[assembly: AssemblyCulture("")]
+
+[assembly: ComVisible(false)]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]

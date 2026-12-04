@@ -1,0 +1,6 @@
+build/
+dist/
+*.log
+*.tmp
+*.user
+.vs/

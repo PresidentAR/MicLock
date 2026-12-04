@@ -1,0 +1,132 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace MicLock
+{
+    internal static class Program
+    {
+        private const string MutexName = @"Local\MicLock_SingleInstance_Mutex";
+        private const string ShowEventName = @"Local\MicLock_ShowWindow_Event";
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            try { SetProcessDPIAware(); } catch { }
+
+            bool startMinimized = false;
+            bool runSelfTest = false;
+
+            if (args != null)
+            {
+                foreach (var arg in args)
+                {
+                    if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
+                        startMinimized = true;
+                    else if (string.Equals(arg, "--self-test", StringComparison.OrdinalIgnoreCase))
+                        runSelfTest = true;
+                }
+            }
+
+            if (runSelfTest)
+                return RunSelfTest();
+
+            bool createdNew;
+            using (var mutex = new Mutex(true, MutexName, out createdNew))
+            {
+                EventWaitHandle showEvent;
+                if (!createdNew)
+                {
+                    if (!startMinimized)
+                    {
+                        try
+                        {
+                            using (var existingEvent = EventWaitHandle.OpenExisting(ShowEventName))
+                            {
+                                existingEvent.Set();
+                            }
+                        }
+                        catch { }
+                    }
+                    return 0;
+                }
+
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+                try
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new MainForm(startMinimized, showEvent));
+                }
+                finally
+                {
+                    showEvent.Dispose();
+                }
+            }
+
+            return 0;
+        }
+
+        private static int RunSelfTest()
+        {
+            // -1 = ATTACH_PARENT_PROCESS so stdout prints in caller console despite /target:winexe.
+            try { AttachConsole(-1); } catch { }
+            using (var audio = new MicAudioController())
+            {
+                var devices = audio.GetCaptureDevices();
+                Console.WriteLine("DEVICES=" + devices.Count);
+                foreach (var d in devices)
+                {
+                    Console.WriteLine("  DEVICE: " + d.ToString());
+                }
+
+                if (!audio.AttachDevice(null))
+                {
+                    Console.WriteLine("ERROR=Failed to attach default capture device");
+                    return 2;
+                }
+
+                int originalVol = audio.GetVolumePercent();
+                Console.WriteLine("ATTACHED=" + audio.ActiveDeviceName);
+                Console.WriteLine("ORIGINAL_VOLUME=" + originalVol);
+
+                var boost = audio.CurrentBoostInfo;
+                if (boost != null && boost.Available)
+                {
+                    Console.WriteLine("BOOST_AVAILABLE=true");
+                    Console.WriteLine("BOOST_RANGE=" + boost.MinDb + ".." + boost.MaxDb + " step=" + boost.StepDb);
+                    Console.WriteLine("ORIGINAL_BOOST=" + boost.CurrentDb);
+                }
+                else
+                {
+                    Console.WriteLine("BOOST_AVAILABLE=false");
+                }
+
+                int probeVol = originalVol == 85 ? 90 : 85;
+                bool setOk = audio.SetVolumePercent(probeVol);
+                int readBack = audio.GetVolumePercent();
+                Console.WriteLine("VOLUME_WRITE_TEST=" + (setOk && Math.Abs(readBack - probeVol) <= 1 ? "PASS" : "FAIL") + " (wanted=" + probeVol + ", got=" + readBack + ")");
+                audio.SetVolumePercent(originalVol);
+
+                if (boost != null && boost.Available)
+                {
+                    float origBoost = boost.CurrentDb;
+                    float testBoost = origBoost > boost.MinDb ? origBoost - boost.StepDb : boost.MaxDb;
+                    bool bSetOk = audio.SetBoostDb(testBoost);
+                    float bRead = audio.GetBoostDb();
+                    Console.WriteLine("BOOST_WRITE_TEST=" + (bSetOk && Math.Abs(bRead - testBoost) < 0.5f ? "PASS" : "FAIL") + " (wanted=" + testBoost + ", got=" + bRead + ")");
+                    audio.SetBoostDb(origBoost);
+                }
+
+                return 0;
+            }
+        }
+    }
+}
