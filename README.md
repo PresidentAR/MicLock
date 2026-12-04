@@ -31,7 +31,7 @@ Apps built on Chromium/WebRTC (Chrome, Edge, Electron apps, Discord, Meet, games
 
 ## Installation
 
-Download the latest release from the **Releases** page:
+Download the latest release from the [Releases page](https://github.com/PresidentAR/MicLock/releases/latest):
 
 1. **Installer (Recommended):** Run `MicLock-Setup-1.0.0-win-x64.exe` and click **Install MicLock**.
    - To uninstall later, use **Windows Settings → Apps → Installed apps → MicLock → Uninstall** or run `Uninstall.exe`.
