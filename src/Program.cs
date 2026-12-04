@@ -249,45 +249,60 @@ namespace MicLock
             int samples = 0;
             float maxDb = -60f;
             bool inRange = true;
+            bool controllerStillAlive = false;
 
-            using (var meter = new LiveMicMeter())
+            // Construct MicAudioController first to guarantee shared MMDeviceEnumerator/IMMDevice RCW coexistence.
+            using (var audio = new MicAudioController())
             {
-                meter.SampleAvailable += delegate(LiveMicMeter.MicLevelSample sample)
+                if (!audio.AttachDevice(null))
                 {
-                    Interlocked.Increment(ref samples);
-                    if (sample.LevelDb < -60.1f || sample.LevelDb > 0.1f)
-                        inRange = false;
-                    if (sample.LevelDb > maxDb)
-                        maxDb = sample.LevelDb;
-                };
+                    Console.WriteLine("METER_TEST=FAIL (AttachDevice failed)");
+                    return 1;
+                }
+                string activeId = audio.ActiveDeviceId;
 
-                if (!meter.Start(null))
+                using (var meter = new LiveMicMeter())
                 {
-                    Console.WriteLine("METER_TEST=FAIL (Start returned false)");
-                    return 2;
+                    meter.SampleAvailable += delegate(LiveMicMeter.MicLevelSample sample)
+                    {
+                        Interlocked.Increment(ref samples);
+                        if (sample.LevelDb < -60.1f || sample.LevelDb > 0.1f)
+                            inRange = false;
+                        if (sample.LevelDb > maxDb)
+                            maxDb = sample.LevelDb;
+                    };
+
+                    if (!meter.Start(activeId))
+                    {
+                        Console.WriteLine("METER_TEST=FAIL (Start with ActiveDeviceId failed: " + meter.LastError + ")");
+                        return 2;
+                    }
+
+                    Thread.Sleep(700);
+                    meter.Stop();
+                    if (meter.IsRunning)
+                    {
+                        Console.WriteLine("METER_TEST=FAIL (Still running after Stop)");
+                        return 3;
+                    }
+
+                    if (!meter.Start(activeId))
+                    {
+                        Console.WriteLine("METER_TEST=FAIL (Restart with ActiveDeviceId failed: " + meter.LastError + ")");
+                        return 4;
+                    }
+                    Thread.Sleep(250);
+                    meter.Stop();
                 }
 
-                Thread.Sleep(700);
-                meter.Stop();
-                if (meter.IsRunning)
-                {
-                    Console.WriteLine("METER_TEST=FAIL (Still running after Stop)");
-                    return 3;
-                }
-
-                if (!meter.Start(null))
-                {
-                    Console.WriteLine("METER_TEST=FAIL (Restart failed)");
-                    return 4;
-                }
-                Thread.Sleep(250);
-                meter.Stop();
+                int volAfter = audio.GetVolumePercent();
+                controllerStillAlive = (volAfter >= 0 && volAfter <= 100 && audio.GetCaptureDevices().Count >= 1);
             }
 
             bool probeOk = LiveMicMeter.ProbeCaptureOpensCleanly(null, 200);
             bool bogusRejected = !LiveMicMeter.ProbeCaptureOpensCleanly("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}", 50);
-            bool ok = samples >= 5 && inRange && probeOk && bogusRejected;
-            Console.WriteLine("METER_SAMPLES=" + samples + " MAX_DB=" + maxDb.ToString("0.0") + " PROBE=" + probeOk + " BOGUS_REJECTED=" + bogusRejected);
+            bool ok = samples >= 5 && inRange && controllerStillAlive && probeOk && bogusRejected;
+            Console.WriteLine("METER_SAMPLES=" + samples + " MAX_DB=" + maxDb.ToString("0.0") + " CTRL_OK=" + controllerStillAlive + " PROBE=" + probeOk + " BOGUS_REJECTED=" + bogusRejected);
             Console.WriteLine("METER_TEST=" + (ok ? "PASS" : "FAIL"));
             return ok ? 0 : 5;
         }

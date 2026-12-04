@@ -35,6 +35,7 @@ namespace MicLock
         private bool _disposed;
 
         public bool IsRunning { get { return _running; } }
+        public string LastError { get; private set; }
         public event Action<MicLevelSample> SampleAvailable;
         public event Action CaptureStopped;
 
@@ -44,6 +45,7 @@ namespace MicLock
             {
                 if (_disposed) return false;
                 StopInternal();
+                LastError = null;
 
                 var ready = new ManualResetEventSlim(false);
                 bool startedOk = false;
@@ -118,8 +120,8 @@ namespace MicLock
         private void CaptureLoop(string deviceId, ManualResetEventSlim stopEvent, ManualResetEventSlim readyEvent, out bool startedOk)
         {
             startedOk = false;
-            IMMDeviceEnumerator enumerator = null;
-            IMMDevice device = null;
+            MicAudioController.IMMDeviceEnumerator enumerator = null;
+            MicAudioController.IMMDevice device = null;
             IAudioClient client = null;
             IAudioCaptureClient capture = null;
             IntPtr mixFormatPtr = IntPtr.Zero;
@@ -128,20 +130,32 @@ namespace MicLock
 
             try
             {
-                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                enumerator = (MicAudioController.IMMDeviceEnumerator)new MicAudioController.MMDeviceEnumerator();
                 int hr = string.IsNullOrWhiteSpace(deviceId)
                     ? enumerator.GetDefaultAudioEndpoint(ECapture, ERoleConsole, out device)
                     : enumerator.GetDevice(deviceId, out device);
-                if (hr != 0 || device == null) return;
+                if (hr != 0 || device == null)
+                {
+                    LastError = "Open microphone failed (0x" + hr.ToString("X8") + ").";
+                    return;
+                }
 
                 object clientObj;
                 Guid iidClient = IID_IAudioClient;
-                if (device.Activate(ref iidClient, ClsCtxAll, IntPtr.Zero, out clientObj) != 0 || clientObj == null)
+                hr = device.Activate(ref iidClient, ClsCtxAll, IntPtr.Zero, out clientObj);
+                if (hr != 0 || clientObj == null)
+                {
+                    LastError = "Activate WASAPI client failed (0x" + hr.ToString("X8") + ").";
                     return;
+                }
                 client = (IAudioClient)clientObj;
 
-                if (client.GetMixFormat(out mixFormatPtr) != 0 || mixFormatPtr == IntPtr.Zero)
+                hr = client.GetMixFormat(out mixFormatPtr);
+                if (hr != 0 || mixFormatPtr == IntPtr.Zero)
+                {
+                    LastError = "GetMixFormat failed (0x" + hr.ToString("X8") + ").";
                     return;
+                }
 
                 ushort formatTag = (ushort)Marshal.ReadInt16(mixFormatPtr, 0);
                 ushort channels = (ushort)Marshal.ReadInt16(mixFormatPtr, 2);
@@ -159,22 +173,38 @@ namespace MicLock
                     isPcm = (subFormat == SubtypePcm && (bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32));
                 }
                 if (channels == 0 || (!isFloat && !isPcm))
+                {
+                    LastError = "Unsupported microphone mix format (tag=" + formatTag + ", bits=" + bitsPerSample + ").";
                     return;
+                }
 
                 // 100ms shared-mode capture buffer in 100-nanosecond units
                 const long bufferDuration100Ns = 1000000;
-                if (client.Initialize(AudClntShareModeShared, 0, bufferDuration100Ns, 0, mixFormatPtr, IntPtr.Zero) != 0)
+                hr = client.Initialize(AudClntShareModeShared, 0, bufferDuration100Ns, 0, mixFormatPtr, IntPtr.Zero);
+                if (hr != 0)
+                {
+                    LastError = "WASAPI Initialize failed (0x" + hr.ToString("X8") + ").";
                     return;
+                }
 
                 object capObj;
                 Guid iidCapture = IID_IAudioCaptureClient;
-                if (client.GetService(ref iidCapture, out capObj) != 0 || capObj == null)
+                hr = client.GetService(ref iidCapture, out capObj);
+                if (hr != 0 || capObj == null)
+                {
+                    LastError = "GetService(IAudioCaptureClient) failed (0x" + hr.ToString("X8") + ").";
                     return;
+                }
                 capture = (IAudioCaptureClient)capObj;
 
-                if (client.Start() != 0)
+                hr = client.Start();
+                if (hr != 0)
+                {
+                    LastError = "WASAPI Start failed (0x" + hr.ToString("X8") + ").";
                     return;
+                }
 
+                _running = true;
                 startedOk = true;
                 readyEvent.Set();
                 signaledReady = true;
@@ -312,8 +342,9 @@ namespace MicLock
 
                 try { client.Stop(); } catch { }
             }
-            catch
+            catch (Exception ex)
             {
+                LastError = ex.Message;
                 disconnectedUnexpectedly = true;
             }
             finally
@@ -324,10 +355,11 @@ namespace MicLock
                     try { readyEvent.Set(); } catch { }
                 }
                 if (mixFormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixFormatPtr);
+                // Release only per-stream WASAPI objects; enumerator/device RCWs may be shared with MicAudioController.
                 ReleaseCom(ref capture);
                 ReleaseCom(ref client);
-                ReleaseCom(ref device);
-                ReleaseCom(ref enumerator);
+                device = null;
+                enumerator = null;
 
                 if (disconnectedUnexpectedly)
                 {
@@ -354,23 +386,6 @@ namespace MicLock
                 _disposed = true;
                 StopInternal();
             }
-        }
-
-        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-        private class MMDeviceEnumerator { }
-
-        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceEnumerator
-        {
-            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
-            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
-            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string pwstrId, out IMMDevice ppDevice);
-        }
-
-        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDevice
-        {
-            [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
         }
 
         [Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

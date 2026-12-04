@@ -728,7 +728,7 @@ namespace MicLock
 
             var lblVersion = new Label
             {
-                Text = "MicLock v2.0.0 • by President_AR",
+                Text = "MicLock v2.0.1 • by President_AR",
                 Font = _fontSub,
                 ForeColor = TextMuted,
                 AutoSize = true,
@@ -1375,7 +1375,9 @@ namespace MicLock
             }
             else
             {
-                _lblFeedback.Text = "Could not open live microphone stream for testing.";
+                _lblFeedback.Text = string.IsNullOrWhiteSpace(_meter.LastError)
+                    ? "Could not open live microphone stream for testing."
+                    : "Live test failed: " + _meter.LastError;
                 _lblFeedback.ForeColor = AccentRed;
             }
         }

@@ -840,8 +840,9 @@ namespace MicLock
         [DllImport("ole32.dll")]
         private static extern int PropVariantClear(ref PropVariant pvar);
 
+        // Shared with LiveMicMeter so both bind to the same CLR COM RCW types for CLSID_MMDeviceEnumerator/IMMDevice.
         [StructLayout(LayoutKind.Sequential)]
-        private struct PropertyKey
+        internal struct PropertyKey
         {
             public Guid fmtid;
             public uint pid;
@@ -850,7 +851,7 @@ namespace MicLock
 
         // x64 PROPVARIANT layout (24 bytes); requires /platform:x64 in build.ps1.
         [StructLayout(LayoutKind.Explicit)]
-        private struct PropVariant
+        internal struct PropVariant
         {
             [FieldOffset(0)] public ushort vt;
             [FieldOffset(8)] public IntPtr pointerValue;
@@ -876,10 +877,10 @@ namespace MicLock
         }
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-        private class MMDeviceEnumerator { }
+        internal class MMDeviceEnumerator { }
 
         [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceEnumerator
+        internal interface IMMDeviceEnumerator
         {
             [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
             [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
@@ -889,14 +890,14 @@ namespace MicLock
         }
 
         [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceCollection
+        internal interface IMMDeviceCollection
         {
             [PreserveSig] int GetCount(out uint pcDevices);
             [PreserveSig] int Item(uint nDevice, out IMMDevice ppDevice);
         }
 
         [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDevice
+        internal interface IMMDevice
         {
             [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
             [PreserveSig] int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
@@ -905,7 +906,7 @@ namespace MicLock
         }
 
         [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IPropertyStore
+        internal interface IPropertyStore
         {
             [PreserveSig] int GetCount(out uint cProps);
             [PreserveSig] int GetAt(uint iProp, out PropertyKey pkey);
@@ -915,7 +916,7 @@ namespace MicLock
         }
 
         [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMNotificationClient
+        internal interface IMMNotificationClient
         {
             [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, uint newState);
             [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);

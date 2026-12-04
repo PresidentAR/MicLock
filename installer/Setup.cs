@@ -15,7 +15,7 @@ namespace MicLockSetup
     internal static class Program
     {
         public const string AppName = "MicLock";
-        public const string AppVersion = "2.0.0";
+        public const string AppVersion = "2.0.1";
         public const string Publisher = "President_AR";
         public const string ResourceName = "MicLock.exe";
         public const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\MicLock";

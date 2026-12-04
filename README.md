@@ -35,9 +35,9 @@
 
 Download the latest release from the [Releases page](https://github.com/PresidentAR/MicLock/releases/latest):
 
-1. **Installer (Recommended):** Run `MicLock-Setup-2.0.0-win-x64.exe` and click **Install MicLock** (no admin rights required for installation; one-time UAC prompt only if you choose to enable Universal Software Boost APO).
+1. **Installer (Recommended):** Run `MicLock-Setup-2.0.1-win-x64.exe` and click **Install MicLock** (no admin rights required for installation; one-time UAC prompt only if you choose to enable Universal Software Boost APO).
    - Uninstall cleanly via **Windows Settings → Apps → Installed apps → MicLock → Uninstall** (automatically cleans up any enabled APO registrations).
-2. **Portable:** Extract `MicLock-2.0.0-win-x64-portable.zip` and run `MicLock.exe` directly.
+2. **Portable:** Extract `MicLock-2.0.1-win-x64-portable.zip` and run `MicLock.exe` directly.
 
 ## Requirements
 
@@ -55,8 +55,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 This generates:
 - `build\MicLockApo.dll` (native x64 C++ APO)
 - `build\MicLock.exe` (embeds `MicLockApo.dll`)
-- `dist\MicLock-Setup-2.0.0-win-x64.exe`
-- `dist\MicLock-2.0.0-win-x64-portable.zip`
+- `dist\MicLock-Setup-2.0.1-win-x64.exe`
+- `dist\MicLock-2.0.1-win-x64-portable.zip`
 - `dist\SHA256SUMS.txt`
 
 ## License
