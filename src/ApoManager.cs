@@ -338,13 +338,14 @@ namespace MicLock
                 ulong preProbeTicks = GetTickCount64();
                 RestartAudioService();
 
-                // Retry briefly so slower USB/Bluetooth endpoints finish re-enumerating after Audiosrv restart.
+                // Retry so endpoints finish re-enumerating after Audiosrv restart.
                 bool captureOk = false;
+                string probeErr = null;
                 ulong heartbeat = 0;
-                for (int attempt = 0; attempt < 4; attempt++)
+                for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    Thread.Sleep(350);
-                    captureOk = LiveMicMeter.ProbeCaptureOpensCleanly(deviceId, 350);
+                    Thread.Sleep(400);
+                    captureOk = LiveMicMeter.ProbeCaptureOpensCleanly(deviceId, 350, out probeErr);
                     heartbeat = ReadHeartbeat(guid);
                     if (captureOk && heartbeat >= preProbeTicks)
                         break;
@@ -352,10 +353,16 @@ namespace MicLock
 
                 if (!captureOk || heartbeat < preProbeTicks)
                 {
+                    string diagStage = ReadDiagStage(preProbeTicks);
                     DisableForEndpointElevated(deviceId);
                     if (!captureOk)
-                        return "Capture probe failed after attaching Software Boost APO. Original microphone settings were safely restored.";
-                    return "Windows Audio Engine did not load MicLockApo.dll (this driver or Windows security policy may restrict custom APOs). Original settings were safely restored.";
+                    {
+                        string detail = string.IsNullOrWhiteSpace(probeErr) ? "" : " [" + probeErr + "]";
+                        string stageInfo = string.IsNullOrWhiteSpace(diagStage) ? " [APO not loaded]" : " [APO stage: " + diagStage + "]";
+                        return "Capture probe failed after attaching Software Boost APO" + detail + stageInfo + ". Original microphone settings were safely restored.";
+                    }
+                    string hbStage = string.IsNullOrWhiteSpace(diagStage) ? "not instantiated" : "reached " + diagStage;
+                    return "Windows Audio Engine did not activate MicLockApo.dll (" + hbStage + "). Original settings were safely restored.";
                 }
 
                 return null;
@@ -694,7 +701,7 @@ namespace MicLock
             }
         }
 
-        // Prevents non-admin users from replacing MicLockApo.dll loaded by audiodg.exe (LOCAL SERVICE).
+        // Prevents non-admin users from replacing MicLockApo.dll loaded by audiodg.exe (LOCAL SERVICE / AppContainer).
         private static void HardenDirectoryAcl(string dirPath)
         {
             var sec = new DirectorySecurity();
@@ -705,6 +712,7 @@ namespace MicLock
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            AddAppPackageReadRule(sec, inherit);
             Directory.SetAccessControl(dirPath, sec);
         }
 
@@ -717,7 +725,23 @@ namespace MicLock
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
             sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            AddAppPackageReadRule(sec, InheritanceFlags.None);
             File.SetAccessControl(filePath, sec);
+        }
+
+        private static void AddAppPackageReadRule(FileSystemSecurity sec, InheritanceFlags inherit)
+        {
+            foreach (string sddl in new[] { "S-1-15-2-1", "S-1-15-2-2" })
+            {
+                try
+                {
+                    var sid = new SecurityIdentifier(sddl);
+                    sec.AddAccessRule(inherit == InheritanceFlags.None
+                        ? new FileSystemAccessRule(sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow)
+                        : new FileSystemAccessRule(sid, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+                }
+                catch { }
+            }
         }
 
         private static void EnsureStateRootAcl()
@@ -748,6 +772,23 @@ namespace MicLock
             }
             catch { }
             return 0;
+        }
+
+        private static string ReadDiagStage(ulong sinceTicks)
+        {
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(StateRootPath, false))
+                {
+                    if (key == null) return null;
+                    object tickObj = key.GetValue("LastStageTick");
+                    ulong tick = tickObj is long ? unchecked((ulong)(long)tickObj) : 0;
+                    if (tick < sinceTicks) return null;
+                    return key.GetValue("LastStage") as string;
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static void RestartAudioService()

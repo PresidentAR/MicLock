@@ -32,6 +32,9 @@ static const IID IID_IAudioSystemEffects2 = {
 static const GUID kSubtypeIeeeFloat = {
     0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
 };
+static const GUID kSubtypePcm = {
+    0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
+};
 static const IID IID_IAudioMediaType = {
     0x4E997F73, 0xB71F, 0x4798, {0x87, 0x3B, 0xED, 0x7D, 0xFC, 0xF1, 0x5B, 0x4D}
 };
@@ -116,22 +119,25 @@ class FakeFloatMediaType final : public IAudioMediaType {
     WAVEFORMATEXTENSIBLE _wfx{};
     ApoUncompressedAudioFormat _uncomp{};
 public:
-    FakeFloatMediaType(UINT32 channels, FLOAT sampleRate) {
+    FakeFloatMediaType(UINT32 channels, FLOAT sampleRate, bool isPcm16 = false) {
+        WORD bits = isPcm16 ? 16 : 32;
+        WORD bytesPerSample = isPcm16 ? 2 : 4;
+        GUID sub = isPcm16 ? kSubtypePcm : kSubtypeIeeeFloat;
         _wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
         _wfx.Format.nChannels = static_cast<WORD>(channels);
         _wfx.Format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
-        _wfx.Format.wBitsPerSample = 32;
-        _wfx.Format.nBlockAlign = static_cast<WORD>(channels * 4);
+        _wfx.Format.wBitsPerSample = bits;
+        _wfx.Format.nBlockAlign = static_cast<WORD>(channels * bytesPerSample);
         _wfx.Format.nAvgBytesPerSec = _wfx.Format.nSamplesPerSec * _wfx.Format.nBlockAlign;
         _wfx.Format.cbSize = 22;
-        _wfx.Samples.wValidBitsPerSample = 32;
+        _wfx.Samples.wValidBitsPerSample = bits;
         _wfx.dwChannelMask = (channels == 1) ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
-        _wfx.SubFormat = kSubtypeIeeeFloat;
+        _wfx.SubFormat = sub;
 
-        _uncomp.guidFormatType = kSubtypeIeeeFloat;
+        _uncomp.guidFormatType = sub;
         _uncomp.dwSamplesPerFrame = channels;
-        _uncomp.dwBytesPerSampleContainer = 4;
-        _uncomp.dwValidBitsPerSample = 32;
+        _uncomp.dwBytesPerSampleContainer = bytesPerSample;
+        _uncomp.dwValidBitsPerSample = bits;
         _uncomp.fFramesPerSecond = sampleRate;
         _uncomp.dwChannelMask = _wfx.dwChannelMask;
     }
@@ -195,9 +201,40 @@ int main() {
     extractGuid(L"", normBuf, 128);
     CHECK(wcscmp(normBuf, L"default") == 0, "ExtractEndpointGuid empty fallback failed");
 
-    // 2. COM creation and all 5 APO interfaces
+    // 2. COM creation (both aggregated like audiodg.exe and standalone) and all 5 APO interfaces
     IClassFactory* factory = nullptr;
     CHECK(SUCCEEDED(getClassObj(CLSID_MicLockBoostApo, IID_IClassFactory, reinterpret_cast<void**>(&factory))), "DllGetClassObject failed");
+
+    struct FakeOuterAggregator final : public IUnknown {
+        LONG refs = 1;
+        IUnknown* inner = nullptr;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+            if (IsEqualIID(riid, IID_IUnknown)) { *ppv = static_cast<IUnknown*>(this); AddRef(); return S_OK; }
+            return inner ? inner->QueryInterface(riid, ppv) : E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+        ULONG STDMETHODCALLTYPE Release() override { return InterlockedDecrement(&refs); }
+    } outer;
+
+    CHECK(factory->CreateInstance(&outer, IID_IAudioProcessingObject, reinterpret_cast<void**>(&outer.inner)) == CLASS_E_NOAGGREGATION,
+          "Aggregated CreateInstance with non-IUnknown must return CLASS_E_NOAGGREGATION");
+    CHECK(SUCCEEDED(factory->CreateInstance(&outer, IID_IUnknown, reinterpret_cast<void**>(&outer.inner))) && outer.inner != nullptr,
+          "Aggregated CreateInstance(pUnkOuter, IID_IUnknown) failed");
+
+    IAudioProcessingObject* aggApo = nullptr;
+    CHECK(SUCCEEDED(outer.inner->QueryInterface(IID_IAudioProcessingObject, reinterpret_cast<void**>(&aggApo))) && aggApo != nullptr,
+          "Aggregated QI IAudioProcessingObject failed");
+    CHECK(outer.refs == 2, "Aggregated interface QI must delegate AddRef to outer unknown");
+
+    IAudioProcessingObjectRT* aggRt = nullptr;
+    CHECK(SUCCEEDED(aggApo->QueryInterface(IID_IAudioProcessingObjectRT, reinterpret_cast<void**>(&aggRt))) && aggRt != nullptr,
+          "Aggregated cross-interface QI must delegate through outer unknown");
+    CHECK(outer.refs == 3, "Cross-interface QI must increment outer refcount");
+    aggRt->Release();
+    aggApo->Release();
+    CHECK(outer.refs == 1, "Releasing aggregated interfaces must restore outer refcount");
+    outer.inner->Release();
+    outer.inner = nullptr;
 
     IAudioProcessingObject* apo = nullptr;
     CHECK(SUCCEEDED(factory->CreateInstance(nullptr, IID_IAudioProcessingObject, reinterpret_cast<void**>(&apo))), "CreateInstance failed");
@@ -222,15 +259,35 @@ int main() {
     CHECK(SUCCEEDED(apo->GetLatency(&lat)) && lat == 0, "Expected 0 latency");
 
     auto* fmt = new FakeFloatMediaType(2, 48000.0f);
+    auto* pcm16 = new FakeFloatMediaType(2, 48000.0f, true);
     IAudioMediaType* supported = nullptr;
-    CHECK(apo->IsInputFormatSupported(nullptr, fmt, &supported) == S_OK && supported != nullptr, "IsInputFormatSupported failed");
+    CHECK(apo->IsInputFormatSupported(nullptr, fmt, &supported) == S_OK && supported != nullptr, "IsInputFormatSupported float failed");
     supported->Release();
     supported = nullptr;
-    CHECK(apo->IsOutputFormatSupported(fmt, fmt, &supported) == S_OK && supported != nullptr, "IsOutputFormatSupported failed");
+    CHECK(apo->IsOutputFormatSupported(fmt, fmt, &supported) == S_OK && supported != nullptr, "IsOutputFormatSupported float failed");
     supported->Release();
 
-    // Double-initialize must return APOERR_ALREADY_INITIALIZED (0x887D0001)
-    CHECK(apo->Initialize(0, nullptr) == S_OK, "Initial Initialize failed");
+    // Hardware mic pins negotiate 16-bit PCM; APO must return S_FALSE + suggested 32-bit float format.
+    supported = nullptr;
+    CHECK(apo->IsInputFormatSupported(fmt, pcm16, &supported) == S_FALSE && supported != nullptr, "IsInputFormatSupported PCM16 must return S_FALSE + float suggestion");
+    ApoUncompressedAudioFormat sugFmt{};
+    CHECK(SUCCEEDED(supported->GetUncompressedAudioFormat(&sugFmt)) &&
+          IsEqualGUID(sugFmt.guidFormatType, kSubtypeIeeeFloat) &&
+          sugFmt.dwSamplesPerFrame == 2 && sugFmt.dwValidBitsPerSample == 32,
+          "Suggested format must be 2ch 32-bit float");
+    CHECK(supported->GetAudioFormat() != nullptr && supported->GetAudioFormat()->wBitsPerSample == 32, "Suggested WAVEFORMATEX invalid");
+    DWORD eqFlags = 0;
+    CHECK(SUCCEEDED(supported->IsEqual(fmt, &eqFlags)) && (eqFlags & 0x6) == 0x6, "Suggested IsEqual failed");
+    supported->Release();
+
+    supported = nullptr;
+    CHECK(apo->IsInputFormatSupported(nullptr, pcm16, &supported) == S_FALSE && supported != nullptr, "IsInputFormatSupported PCM16 with null opposite failed");
+    supported->Release();
+    pcm16->Release();
+
+    // Initialize must accept APOInitBaseStruct even when Windows passes a non-APO struct GUID, and reject double-init.
+    struct { UINT32 cbSize; CLSID clsid; } fakeInit{ 20, kSubtypeIeeeFloat };
+    CHECK(apo->Initialize(sizeof(fakeInit), reinterpret_cast<BYTE*>(&fakeInit)) == S_OK, "Initial Initialize failed");
     CHECK(apo->Initialize(0, nullptr) == static_cast<HRESULT>(0x887D0001), "Double Initialize must return APOERR_ALREADY_INITIALIZED");
 
     constexpr UINT32 kFrames = 480;

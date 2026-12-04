@@ -87,12 +87,24 @@ namespace MicLock
 
         public static bool ProbeCaptureOpensCleanly(string deviceIdOrNullForDefault, int durationMs)
         {
+            string ignored;
+            return ProbeCaptureOpensCleanly(deviceIdOrNullForDefault, durationMs, out ignored);
+        }
+
+        public static bool ProbeCaptureOpensCleanly(string deviceIdOrNullForDefault, int durationMs, out string error)
+        {
+            error = null;
             using (var meter = new LiveMicMeter())
             {
                 if (!meter.Start(deviceIdOrNullForDefault))
+                {
+                    error = meter.LastError;
                     return false;
+                }
                 Thread.Sleep(Math.Max(50, durationMs));
                 bool stillRunning = meter.IsRunning;
+                if (!stillRunning)
+                    error = meter.LastError ?? "Capture stream stopped unexpectedly.";
                 meter.Stop();
                 return stillRunning;
             }

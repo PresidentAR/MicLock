@@ -728,7 +728,7 @@ namespace MicLock
 
             var lblVersion = new Label
             {
-                Text = "MicLock v2.0.1 • by President_AR",
+                Text = "MicLock v2.0.2 • by President_AR",
                 Font = _fontSub,
                 ForeColor = TextMuted,
                 AutoSize = true,

@@ -31,8 +31,14 @@ constexpr IID IID_IAudioSystemEffects = {
 constexpr IID IID_IAudioSystemEffects2 = {
     0xBAFE99D2, 0x7436, 0x44CE, {0x9E, 0x0E, 0x4D, 0x89, 0xAF, 0xBF, 0xFF, 0x56}
 };
+constexpr IID IID_IAudioMediaType = {
+    0x4E997F73, 0xB71F, 0x4798, {0x87, 0x3B, 0xED, 0x7D, 0xFC, 0xF1, 0x5B, 0x4D}
+};
 constexpr GUID kSubtypeIeeeFloat = {
     0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
+};
+constexpr PROPERTYKEY kPkeyAudioEndpointGuid = {
+    {0x1DA5D803, 0xD492, 0x4EDD, {0x8C, 0x23, 0xE0, 0xC0, 0xFF, 0xEE, 0x7F, 0x0E}}, 4
 };
 
 constexpr HRESULT APOERR_ALREADY_INITIALIZED = static_cast<HRESULT>(0x887D0001);
@@ -162,18 +168,139 @@ void ExtractEndpointGuidInternal(const wchar_t* rawId, wchar_t* outBuf, int outC
     outBuf[outCap - 1] = L'\0';
 }
 
-bool IsSupportedFloatFormat(IAudioMediaType* mediaType, ApoUncompressedAudioFormat* outFmt) {
+void WriteDiagStage(const wchar_t* stage) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kStateRootPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        ULONGLONG ticks = GetTickCount64();
+        RegSetValueExW(key, L"LastStageTick", 0, REG_QWORD, reinterpret_cast<const BYTE*>(&ticks), sizeof(ticks));
+        if (stage) {
+            DWORD bytes = static_cast<DWORD>((std::wcslen(stage) + 1) * sizeof(wchar_t));
+            RegSetValueExW(key, L"LastStage", 0, REG_SZ, reinterpret_cast<const BYTE*>(stage), bytes);
+        }
+        RegCloseKey(key);
+    }
+}
+
+bool TryReadUncompressedFormat(IAudioMediaType* mediaType, ApoUncompressedAudioFormat* outFmt) {
     if (!mediaType) return false;
     BOOL compressed = TRUE;
     if (FAILED(mediaType->IsCompressedFormat(&compressed)) || compressed) return false;
     ApoUncompressedAudioFormat fmt{};
     if (FAILED(mediaType->GetUncompressedAudioFormat(&fmt))) return false;
-    if (!IsEqualGUID(fmt.guidFormatType, kSubtypeIeeeFloat)) return false;
-    if (fmt.dwBytesPerSampleContainer != 4 || fmt.dwValidBitsPerSample != 32) return false;
     if (fmt.dwSamplesPerFrame == 0 || fmt.fFramesPerSecond <= 0.0f) return false;
     if (outFmt) *outFmt = fmt;
     return true;
 }
+
+bool IsSupportedFloatFormat(IAudioMediaType* mediaType, ApoUncompressedAudioFormat* outFmt) {
+    ApoUncompressedAudioFormat fmt{};
+    if (!TryReadUncompressedFormat(mediaType, &fmt)) return false;
+    if (!IsEqualGUID(fmt.guidFormatType, kSubtypeIeeeFloat)) return false;
+    if (fmt.dwBytesPerSampleContainer != 4 || fmt.dwValidBitsPerSample != 32) return false;
+    if (outFmt) *outFmt = fmt;
+    return true;
+}
+
+DWORD DefaultChannelMask(UINT32 channels) {
+    switch (channels) {
+        case 1: return 0x00000004; // SPEAKER_FRONT_CENTER
+        case 2: return 0x00000003; // SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
+        case 4: return 0x00000033;
+        case 6: return 0x0000003F;
+        case 8: return 0x0000063F;
+        default: return 0;
+    }
+}
+
+class MicLockAudioMediaType final : public IAudioMediaType {
+    std::atomic<LONG> _refCount{1};
+    WAVEFORMATEXTENSIBLE _wfx{};
+    ApoUncompressedAudioFormat _uncomp{};
+
+public:
+    MicLockAudioMediaType(UINT32 channels, FLOAT sampleRate, UINT32 channelMask) {
+        g_dllRefCount.fetch_add(1, std::memory_order_relaxed);
+        UINT32 mask = channelMask != 0 ? channelMask : DefaultChannelMask(channels);
+        _wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        _wfx.Format.nChannels = static_cast<WORD>(channels);
+        _wfx.Format.nSamplesPerSec = static_cast<DWORD>(sampleRate + 0.5f);
+        _wfx.Format.wBitsPerSample = 32;
+        _wfx.Format.nBlockAlign = static_cast<WORD>(channels * 4);
+        _wfx.Format.nAvgBytesPerSec = _wfx.Format.nSamplesPerSec * _wfx.Format.nBlockAlign;
+        _wfx.Format.cbSize = 22;
+        _wfx.Samples.wValidBitsPerSample = 32;
+        _wfx.dwChannelMask = mask;
+        _wfx.SubFormat = kSubtypeIeeeFloat;
+
+        _uncomp.guidFormatType = kSubtypeIeeeFloat;
+        _uncomp.dwSamplesPerFrame = channels;
+        _uncomp.dwBytesPerSampleContainer = 4;
+        _uncomp.dwValidBitsPerSample = 32;
+        _uncomp.fFramesPerSecond = sampleRate;
+        _uncomp.dwChannelMask = mask;
+    }
+
+    ~MicLockAudioMediaType() {
+        g_dllRefCount.fetch_sub(1, std::memory_order_relaxed);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IAudioMediaType)) {
+            *ppv = static_cast<IAudioMediaType*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(_refCount.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG next = _refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (next == 0) delete this;
+        return static_cast<ULONG>(next);
+    }
+
+    HRESULT STDMETHODCALLTYPE IsCompressedFormat(BOOL* pfCompressed) override {
+        if (!pfCompressed) return E_POINTER;
+        *pfCompressed = FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE IsEqual(IAudioMediaType* pOther, DWORD* pdwFlags) override {
+        if (!pOther || !pdwFlags) return E_POINTER;
+        *pdwFlags = 0;
+        ApoUncompressedAudioFormat o{};
+        if (!TryReadUncompressedFormat(pOther, &o))
+            return S_OK;
+        DWORD flags = 0;
+        if (IsEqualGUID(o.guidFormatType, _uncomp.guidFormatType))
+            flags |= 0x2; // AUDIOMEDIATYPE_EQUAL_FORMAT_TYPES
+        if ((flags & 0x2) &&
+            o.dwSamplesPerFrame == _uncomp.dwSamplesPerFrame &&
+            o.dwBytesPerSampleContainer == _uncomp.dwBytesPerSampleContainer &&
+            o.dwValidBitsPerSample == _uncomp.dwValidBitsPerSample &&
+            std::fabs(o.fFramesPerSecond - _uncomp.fFramesPerSecond) < 0.5f &&
+            o.dwChannelMask == _uncomp.dwChannelMask)
+            flags |= 0x4 | 0x8; // EQUAL_FORMAT_DATA | EQUAL_FORMAT_USER_DATA
+        *pdwFlags = flags;
+        return S_OK;
+    }
+
+    const WAVEFORMATEX* STDMETHODCALLTYPE GetAudioFormat() override {
+        return &_wfx.Format;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(ApoUncompressedAudioFormat* pFmt) override {
+        if (!pFmt) return E_POINTER;
+        *pFmt = _uncomp;
+        return S_OK;
+    }
+};
 
 class MicLockBoostApo final
     : public IAudioProcessingObject
@@ -293,13 +420,64 @@ class MicLockBoostApo final
         }
     }
 
+    // audiodg.exe creates APOs via COM aggregation (pUnkOuter != nullptr);
+    // inner NonDelegatingUnknown manages lifetime while outer interfaces delegate to _outerUnknown.
+    class NonDelegatingUnknown final : public IUnknown {
+        MicLockBoostApo* _owner;
+    public:
+        explicit NonDelegatingUnknown(MicLockBoostApo* owner) : _owner(owner) {}
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+            if (!ppv) return E_POINTER;
+            if (IsEqualIID(riid, IID_IUnknown)) {
+                *ppv = static_cast<IUnknown*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (IsEqualIID(riid, IID_IAudioProcessingObject)) {
+                *ppv = static_cast<IAudioProcessingObject*>(_owner);
+            } else if (IsEqualIID(riid, IID_IAudioProcessingObjectConfiguration)) {
+                *ppv = static_cast<IAudioProcessingObjectConfiguration*>(_owner);
+            } else if (IsEqualIID(riid, IID_IAudioProcessingObjectRT)) {
+                *ppv = static_cast<IAudioProcessingObjectRT*>(_owner);
+            } else if (IsEqualIID(riid, IID_IAudioSystemEffects)) {
+                *ppv = static_cast<IAudioSystemEffects*>(_owner);
+            } else if (IsEqualIID(riid, IID_IAudioSystemEffects2)) {
+                *ppv = static_cast<IAudioSystemEffects2*>(_owner);
+            } else {
+                *ppv = nullptr;
+                return E_NOINTERFACE;
+            }
+            _owner->AddRef();
+            return S_OK;
+        }
+
+        ULONG STDMETHODCALLTYPE AddRef() override {
+            return static_cast<ULONG>(_owner->_refCount.fetch_add(1, std::memory_order_relaxed) + 1);
+        }
+
+        ULONG STDMETHODCALLTYPE Release() override {
+            LONG next = _owner->_refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+            if (next == 0) delete _owner;
+            return static_cast<ULONG>(next);
+        }
+    };
+
+    NonDelegatingUnknown _nonDelegating{this};
+    IUnknown* _outerUnknown = nullptr;
+
 public:
-    MicLockBoostApo() { g_dllRefCount.fetch_add(1, std::memory_order_relaxed); }
+    explicit MicLockBoostApo(IUnknown* pUnkOuter)
+        : _outerUnknown(pUnkOuter ? pUnkOuter : static_cast<IUnknown*>(&_nonDelegating)) {
+        g_dllRefCount.fetch_add(1, std::memory_order_relaxed);
+    }
 
     ~MicLockBoostApo() {
         StopWatcher();
         g_dllRefCount.fetch_sub(1, std::memory_order_relaxed);
     }
+
+    IUnknown* NonDelegatingIUnknown() { return &_nonDelegating; }
 
     void SetGainForTest(float gainDb, int softLimiter) {
         _gainLinear.store(DbToLinear(gainDb), std::memory_order_relaxed);
@@ -307,33 +485,15 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IAudioProcessingObject)) {
-            *ppv = static_cast<IAudioProcessingObject*>(this);
-        } else if (IsEqualIID(riid, IID_IAudioProcessingObjectConfiguration)) {
-            *ppv = static_cast<IAudioProcessingObjectConfiguration*>(this);
-        } else if (IsEqualIID(riid, IID_IAudioProcessingObjectRT)) {
-            *ppv = static_cast<IAudioProcessingObjectRT*>(this);
-        } else if (IsEqualIID(riid, IID_IAudioSystemEffects)) {
-            *ppv = static_cast<IAudioSystemEffects*>(this);
-        } else if (IsEqualIID(riid, IID_IAudioSystemEffects2)) {
-            *ppv = static_cast<IAudioSystemEffects2*>(this);
-        } else {
-            *ppv = nullptr;
-            return E_NOINTERFACE;
-        }
-        AddRef();
-        return S_OK;
+        return _outerUnknown->QueryInterface(riid, ppv);
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(_refCount.fetch_add(1, std::memory_order_relaxed) + 1);
+        return _outerUnknown->AddRef();
     }
 
     ULONG STDMETHODCALLTYPE Release() override {
-        LONG next = _refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (next == 0) delete this;
-        return static_cast<ULONG>(next);
+        return _outerUnknown->Release();
     }
 
     HRESULT STDMETHODCALLTYPE Reset() override { return S_OK; }
@@ -379,35 +539,48 @@ public:
 
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 cbDataSize, BYTE* pbyData) override {
         if (_initialized) return APOERR_ALREADY_INITIALIZED;
+        WriteDiagStage(L"Initialize");
 
-        if (pbyData && cbDataSize >= sizeof(APOInitBaseStruct)) {
-            auto* base = reinterpret_cast<const APOInitBaseStruct*>(pbyData);
-            if (!IsEqualCLSID(base->clsid, CLSID_MicLockBoostApo))
-                return APOERR_INVALID_APO_CLSID;
+        if (pbyData && cbDataSize >= sizeof(APOInitSystemEffects)) {
+            auto* sysInit = reinterpret_cast<const APOInitSystemEffects*>(pbyData);
+            bool foundEndpoint = false;
 
-            if (cbDataSize >= sizeof(APOInitSystemEffects)) {
-                auto* sysInit = reinterpret_cast<const APOInitSystemEffects*>(pbyData);
-                if (sysInit->pDeviceCollection) {
-                    UINT count = 0;
-                    if (SUCCEEDED(sysInit->pDeviceCollection->GetCount(&count))) {
-                        for (UINT i = 0; i < count; ++i) {
-                            IMMDevice* dev = nullptr;
-                            if (SUCCEEDED(sysInit->pDeviceCollection->Item(i, &dev)) && dev) {
-                                LPWSTR id = nullptr;
-                                if (SUCCEEDED(dev->GetId(&id)) && id) {
-                                    bool isEndpoint = (wcsstr(id, L"}.{") != nullptr);
-                                    if (isEndpoint || i == 0)
-                                        ExtractEndpointGuidInternal(id, _endpointGuid, 64);
-                                    CoTaskMemFree(id);
-                                    if (isEndpoint) {
-                                        dev->Release();
-                                        break;
-                                    }
+            // Per Microsoft APOInitSystemEffects2 docs, the last item in pDeviceCollection is the audio endpoint.
+            if (sysInit->pDeviceCollection) {
+                UINT count = 0;
+                if (SUCCEEDED(sysInit->pDeviceCollection->GetCount(&count)) && count > 0) {
+                    for (UINT idx = count; idx > 0; --idx) {
+                        IMMDevice* dev = nullptr;
+                        if (SUCCEEDED(sysInit->pDeviceCollection->Item(idx - 1, &dev)) && dev) {
+                            LPWSTR id = nullptr;
+                            if (SUCCEEDED(dev->GetId(&id)) && id) {
+                                bool isCaptureEndpoint = (wcsstr(id, L"{0.0.1.") != nullptr);
+                                bool isAnyEndpoint = (wcsstr(id, L"}.{") != nullptr);
+                                if (isCaptureEndpoint || (!foundEndpoint && isAnyEndpoint)) {
+                                    ExtractEndpointGuidInternal(id, _endpointGuid, 64);
+                                    foundEndpoint = true;
                                 }
-                                dev->Release();
+                                CoTaskMemFree(id);
+                                if (isCaptureEndpoint) {
+                                    dev->Release();
+                                    break;
+                                }
                             }
+                            dev->Release();
                         }
                     }
+                }
+            }
+
+            if (!foundEndpoint && sysInit->pAPOEndpointProperties) {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                if (SUCCEEDED(sysInit->pAPOEndpointProperties->GetValue(kPkeyAudioEndpointGuid, &pv))) {
+                    if (pv.vt == VT_LPWSTR && pv.pwszVal) {
+                        ExtractEndpointGuidInternal(pv.pwszVal, _endpointGuid, 64);
+                        foundEndpoint = true;
+                    }
+                    PropVariantClear(&pv);
                 }
             }
         }
@@ -421,24 +594,50 @@ public:
 
     HRESULT STDMETHODCALLTYPE IsInputFormatSupported(
         IAudioMediaType* pOpposite, IAudioMediaType* pRequested, IAudioMediaType** ppSupported) override {
-        if (!pRequested || !ppSupported) return E_POINTER;
-        *ppSupported = nullptr;
+        WriteDiagStage(L"FormatCheck");
+        if (ppSupported) *ppSupported = nullptr;
+        if (!pRequested && !pOpposite) return E_POINTER;
 
-        ApoUncompressedAudioFormat req{};
-        if (!IsSupportedFloatFormat(pRequested, &req))
-            return APOERR_FORMAT_NOT_SUPPORTED;
-
+        ApoUncompressedAudioFormat opp{};
+        bool hasOpp = false;
         if (pOpposite) {
-            ApoUncompressedAudioFormat opp{};
-            if (!IsSupportedFloatFormat(pOpposite, &opp))
+            if (!TryReadUncompressedFormat(pOpposite, &opp))
                 return APOERR_FORMAT_NOT_SUPPORTED;
-            if (opp.dwSamplesPerFrame != req.dwSamplesPerFrame || opp.fFramesPerSecond != req.fFramesPerSecond)
-                return APOERR_FORMAT_NOT_SUPPORTED;
+            hasOpp = true;
         }
 
-        *ppSupported = pRequested;
-        pRequested->AddRef();
-        return S_OK;
+        ApoUncompressedAudioFormat req{};
+        bool hasReq = false;
+        if (pRequested) {
+            if (!TryReadUncompressedFormat(pRequested, &req))
+                return APOERR_FORMAT_NOT_SUPPORTED;
+            hasReq = true;
+        }
+
+        const ApoUncompressedAudioFormat& target = hasOpp ? opp : req;
+
+        if (hasReq &&
+            IsEqualGUID(req.guidFormatType, kSubtypeIeeeFloat) &&
+            req.dwBytesPerSampleContainer == 4 &&
+            req.dwValidBitsPerSample == 32 &&
+            req.dwSamplesPerFrame == target.dwSamplesPerFrame &&
+            std::fabs(req.fFramesPerSecond - target.fFramesPerSecond) < 0.5f) {
+            if (ppSupported) {
+                *ppSupported = pRequested;
+                pRequested->AddRef();
+            }
+            return S_OK;
+        }
+
+        // Return S_FALSE + suggested 32-bit IEEE float format so audiodg.exe inserts its PCM<->Float converter.
+        auto* suggested = new (std::nothrow) MicLockAudioMediaType(
+            target.dwSamplesPerFrame, target.fFramesPerSecond, target.dwChannelMask);
+        if (!suggested) return E_OUTOFMEMORY;
+        if (ppSupported)
+            *ppSupported = suggested;
+        else
+            suggested->Release();
+        return S_FALSE;
     }
 
     HRESULT STDMETHODCALLTYPE IsOutputFormatSupported(
@@ -456,6 +655,7 @@ public:
     HRESULT STDMETHODCALLTYPE LockForProcess(
         UINT32 u32NumInputConnections, APO_CONNECTION_DESCRIPTOR** ppInputConnections,
         UINT32 u32NumOutputConnections, APO_CONNECTION_DESCRIPTOR** ppOutputConnections) override {
+        WriteDiagStage(L"LockForProcess");
         if (u32NumInputConnections != 1 || u32NumOutputConnections != 1)
             return APOERR_NUM_CONNECTIONS_INVALID;
         if (!ppInputConnections || !ppOutputConnections || !ppInputConnections[0] || !ppOutputConnections[0])
@@ -591,11 +791,20 @@ public:
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
-        auto* apo = new (std::nothrow) MicLockBoostApo();
+        if (pUnkOuter && !IsEqualIID(riid, IID_IUnknown))
+            return CLASS_E_NOAGGREGATION;
+
+        auto* apo = new (std::nothrow) MicLockBoostApo(pUnkOuter);
         if (!apo) return E_OUTOFMEMORY;
-        HRESULT hr = apo->QueryInterface(riid, ppv);
-        apo->Release();
+
+        IUnknown* inner = apo->NonDelegatingIUnknown();
+        if (pUnkOuter) {
+            *ppv = inner;
+            return S_OK;
+        }
+
+        HRESULT hr = inner->QueryInterface(riid, ppv);
+        inner->Release();
         return hr;
     }
 
@@ -622,6 +831,7 @@ HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* p
     if (!IsEqualCLSID(rclsid, CLSID_MicLockBoostApo))
         return CLASS_E_CLASSNOTAVAILABLE;
 
+    WriteDiagStage(L"DllGetClassObject");
     auto* factory = new (std::nothrow) MicLockApoFactory();
     if (!factory) return E_OUTOFMEMORY;
     HRESULT hr = factory->QueryInterface(riid, ppv);
