@@ -12,6 +12,10 @@
   <b>Created by President_AR</b> • Windows 10 (1803+) / Windows 11 (x64) • MIT License
 </p>
 
+<p align="center">
+  <b>English</b> • <a href="README.fa.md">فارسی</a>
+</p>
+
 ---
 
 ## Why MicLock?
